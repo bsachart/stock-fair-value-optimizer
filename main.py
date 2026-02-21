@@ -7,10 +7,10 @@ from fetch import FetchError, NoFilingsFound, fetch_earnings
 from save import save_filing
 
 config = Config(
-    tickers=["AAPL", "MSFT"],
+    tickers=["MSFT", "GOOGL", "AAPL", "NVO", "CROX", "INTC", "JPM", "C", "VIRT"],
     output_dir="data",
-    identity="Your Name your@email.com",
-    lookback_days=90,
+    identity="RE random_email@gmail.com",
+    lookback_days=365,
 )
 
 set_identity(config.identity)

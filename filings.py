@@ -2,12 +2,12 @@
 Loads and classifies saved earnings filings from disk.
 """
 
-from datetime import UTC, datetime
 from pathlib import Path
 
 import polars as pl
 
 from config import Config
+from filing_path import FilingPath
 
 _SCHEMA = {
     "ticker": pl.String,
@@ -17,24 +17,22 @@ _SCHEMA = {
 }
 
 
-def _parse_row(ticker: str, path: Path) -> dict | None:
-    parts = path.stem.split("_")
-    try:
-        return {
-            "ticker": ticker,
-            "filing_date": parts[1],
-            "accepted_at": datetime.fromtimestamp(int(parts[3]), tz=UTC),
-        }
-    except (IndexError, ValueError):
+def _parse_row(path: Path) -> dict | None:
+    fp = FilingPath.parse(path)
+    if fp is None:
         return None
-
+    return {
+        "ticker": fp.ticker,
+        "filing_date": fp.filing_date,
+        "accession_no": fp.accession_no,
+    }
 
 def load_filings(ticker: str, config: Config) -> pl.DataFrame:
     folder = Path(config.output_dir) / ticker
     if not folder.exists():
         return pl.DataFrame(schema=_SCHEMA)
 
-    rows = [r for path in folder.glob("*.txt") if (r := _parse_row(ticker, path)) is not None]
+    rows = [r for path in folder.glob("*.txt") if (r := _parse_row(path)) is not None]
     if not rows:
         return pl.DataFrame(schema=_SCHEMA)
 
