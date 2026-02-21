@@ -8,7 +8,7 @@ from save import save_filing
 
 config = Config(
     tickers=["MSFT", "GOOGL", "AAPL", "NVO", "CROX", "INTC", "JPM", "C", "VIRT"],
-    output_dir="data",
+    output_dir="earnings_reports",
     identity="RE random_email@gmail.com",
     lookback_days=365,
 )
