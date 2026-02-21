@@ -24,8 +24,9 @@ def _parse_row(path: Path) -> dict | None:
     return {
         "ticker": fp.ticker,
         "filing_date": fp.filing_date,
-        "accession_no": fp.accession_no,
+        "accepted_at": fp.accepted_at,
     }
+
 
 def load_filings(ticker: str, config: Config) -> pl.DataFrame:
     folder = Path(config.output_dir) / ticker
@@ -39,7 +40,7 @@ def load_filings(ticker: str, config: Config) -> pl.DataFrame:
     return (
         pl.DataFrame(rows)
         .with_columns(
-            pl.col("filing_date").str.to_date(),
+            pl.col("filing_date").cast(pl.Date),
             pl.col("accepted_at").cast(pl.Datetime("us", "UTC")),
         )
         .with_columns(
