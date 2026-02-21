@@ -16,7 +16,7 @@ def save_filing(ticker: str, filing: Filing, config: Config) -> None:
         ticker=ticker,
         filing_date=filing.filing_date,
         accession_no=filing.accession_no.replace("-", ""),
-        accepted_at=filing.accepted,
+        accepted_at=filing.acceptance_datetime,
     )
     path = fp.to_path(config.output_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
