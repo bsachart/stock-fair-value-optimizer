@@ -20,7 +20,6 @@ SYSTEM_CLOCK: Clock = _SystemClock()
 
 
 @dataclass(frozen=True)
-@dataclass(frozen=True)
 class Config:
     tickers: list[str]
     output_dir: str
