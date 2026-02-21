@@ -20,12 +20,14 @@ SYSTEM_CLOCK: Clock = _SystemClock()
 
 
 @dataclass(frozen=True)
+@dataclass(frozen=True)
 class Config:
     tickers: list[str]
     output_dir: str
     identity: str
     lookback_days: int
-    market_open_hour_utc: int = 14
+    market_open_hour_utc: int = 14  # 14:30 UTC = 9:30 AM ET
+    market_close_hour_utc: int = 21  # 21:00 UTC = 4:00 PM ET
 
     def start_date(self, clock: Clock = SYSTEM_CLOCK) -> date:
         return clock.today() - timedelta(days=self.lookback_days)

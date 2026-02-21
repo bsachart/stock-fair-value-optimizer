@@ -39,14 +39,13 @@ def _fetch_all_prices(filings: pl.DataFrame) -> pl.DataFrame:
 def add_returns(filings: pl.DataFrame, config: Config) -> pl.DataFrame:
     prices = _fetch_all_prices(filings)
 
-    # For each filing, find the next trading day and the one 7 calendar days later
     return (
         filings.join_asof(
             prices.select(["ticker", "date", "open"]).sort("date"),
             left_on="filing_date",
             right_on="date",
             by="ticker",
-            strategy="forward",  # next trading day
+            strategy="forward",
         )
         .rename({"open": "next_open"})
         .join_asof(
@@ -60,6 +59,8 @@ def add_returns(filings: pl.DataFrame, config: Config) -> pl.DataFrame:
         .with_columns(
             pl.when(pl.col("earnings_time") == "PRE_MARKET")
             .then(pl.col("next_open"))
+            .when(pl.col("earnings_time") == "DURING_MARKET")
+            .then(pl.col("next_close"))
             .otherwise(pl.col("next_close"))
             .alias("event_price")
         )
