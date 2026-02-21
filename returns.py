@@ -30,51 +30,75 @@ def _fetch_all_prices(filings: pl.DataFrame) -> pl.DataFrame:
     frames = []
     for ticker in filings["ticker"].unique().to_list():
         ticker_filings = filings.filter(pl.col("ticker") == ticker)
-        start = ticker_filings["filing_date"].min().isoformat()
+        start = (ticker_filings["filing_date"].min() - timedelta(days=5)).isoformat()
         end = (ticker_filings["filing_date"].max() + timedelta(days=20)).isoformat()
         frames.append(_fetch_prices(ticker, start, end))
     return pl.concat(frames)
 
 
-def add_returns(filings: pl.DataFrame, config: Config) -> pl.DataFrame:
-    prices = _fetch_all_prices(filings)
+def _build_returns(filings: pl.DataFrame, prices: pl.DataFrame) -> pl.DataFrame:
+    closes = prices.select(["ticker", "date", "close"]).sort(["ticker", "date"])
 
     return (
-        filings.join_asof(
-            prices.select(["ticker", "date", "open"]).sort("date"),
-            left_on="filing_date",
-            right_on="date",
-            by="ticker",
-            strategy="forward",
-        )
-        .rename({"open": "next_open"})
-        .join_asof(
-            prices.select(["ticker", "date", "close"]).sort("date"),
-            left_on="filing_date",
-            right_on="date",
-            by="ticker",
-            strategy="forward",
-        )
-        .rename({"close": "next_close"})
+        filings.sort(["ticker", "filing_date"])
         .with_columns(
+            # pre_event_date: look up the last close BEFORE the market could react
             pl.when(pl.col("earnings_time") == "PRE_MARKET")
-            .then(pl.col("next_open"))
-            .when(pl.col("earnings_time") == "DURING_MARKET")
-            .then(pl.col("next_close"))
-            .otherwise(pl.col("next_close"))
-            .alias("event_price")
+            .then(pl.col("filing_date") - pl.duration(days=1))
+            .otherwise(pl.col("filing_date"))
+            .alias("pre_event_date"),
+            # t1_date: first full reaction-day close
+            pl.when(pl.col("earnings_time") == "PRE_MARKET")
+            .then(pl.col("filing_date"))
+            .otherwise(pl.col("filing_date") + pl.duration(days=1))
+            .alias("t1_date"),
+            (pl.col("filing_date") + pl.duration(days=7)).alias("t7_date"),
         )
+        # event_price: last close before earnings release
         .join_asof(
-            prices.select(["ticker", "date", "close"]).sort("date"),
+            closes,
+            left_on="pre_event_date",
+            right_on="date",
+            by="ticker",
+            strategy="backward",
+        )
+        .rename({"close": "event_price"})
+        .drop("date_right", strict=False)
+        # t1 close: end of first reaction day
+        .join_asof(
+            closes,
+            left_on="t1_date",
+            right_on="date",
+            by="ticker",
+            strategy="forward",
+        )
+        .rename({"close": "t1_close"})
+        .drop("date_right", strict=False)
+        # t7 close
+        .join_asof(
+            closes,
             left_on="t7_date",
             right_on="date",
             by="ticker",
             strategy="forward",
         )
         .rename({"close": "t7_close"})
+        .drop("date_right", strict=False)
         .with_columns(
-            t1_return=(pl.col("next_close") - pl.col("event_price")) / pl.col("event_price"),
+            t1_return=(pl.col("t1_close") - pl.col("event_price")) / pl.col("event_price"),
             t7_return=(pl.col("t7_close") - pl.col("event_price")) / pl.col("event_price"),
         )
-        .drop(["next_open", "next_close", "t7_close", "t7_date"])
+    )
+
+
+def inspect_returns(filings: pl.DataFrame, config: Config) -> pl.DataFrame:
+    """Returns full intermediate DataFrame with all helper columns — for validation."""
+    prices = _fetch_all_prices(filings)
+    return _build_returns(filings, prices)
+
+
+def add_returns(filings: pl.DataFrame, config: Config) -> pl.DataFrame:
+    prices = _fetch_all_prices(filings)
+    return _build_returns(filings, prices).drop(
+        ["pre_event_date", "t1_close", "t7_close", "t1_date", "t7_date"]
     )

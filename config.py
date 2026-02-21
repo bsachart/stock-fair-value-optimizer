@@ -1,6 +1,6 @@
 # config.py
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 from typing import Protocol
 
 
@@ -25,8 +25,9 @@ class Config:
     output_dir: str
     identity: str
     lookback_days: int
-    market_open_hour_utc: int = 14  # 14:30 UTC = 9:30 AM ET
-    market_close_hour_utc: int = 21  # 21:00 UTC = 4:00 PM ET
+    # Earnings are released pre-market or post-market, never during.
+    # SEC acceptance lags the release, so we split at market midday.
+    market_midday_utc: time = time(18, 0)  # 1:00 PM ET
 
     def start_date(self, clock: Clock = SYSTEM_CLOCK) -> date:
         return clock.today() - timedelta(days=self.lookback_days)

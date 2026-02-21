@@ -44,10 +44,8 @@ def load_filings(ticker: str, config: Config) -> pl.DataFrame:
             pl.col("accepted_at").cast(pl.Datetime("us", "UTC")),
         )
         .with_columns(
-            pl.when(pl.col("accepted_at").dt.hour() < config.market_open_hour_utc)
+            pl.when(pl.col("accepted_at").dt.time() < config.market_midday_utc)
             .then(pl.lit("PRE_MARKET"))
-            .when(pl.col("accepted_at").dt.hour() < config.market_close_hour_utc)
-            .then(pl.lit("DURING_MARKET"))
             .otherwise(pl.lit("POST_MARKET"))
             .alias("earnings_time")
         )
