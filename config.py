@@ -1,5 +1,5 @@
 # config.py
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, time, timedelta
 from typing import Protocol
 
@@ -22,9 +22,11 @@ SYSTEM_CLOCK: Clock = _SystemClock()
 @dataclass(frozen=True)
 class Config:
     tickers: list[str]
-    output_dir: str
-    identity: str
-    lookback_days: int
+    output_dir: str = "earnings_reports"
+    identity: str = "RE random_email@gmail.com"
+    lookback_days: int = 365
+    models: list[str] = field(default_factory=list)
+    predictions_dir: str = "predictions"
     # Earnings are released pre-market or post-market, never during.
     # SEC acceptance lags the release, so we split at market midday.
     market_midday_utc: time = time(18, 0)  # 1:00 PM ET

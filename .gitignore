@@ -2,3 +2,4 @@ earnings_reports
 __pycache__
 .ruff_cache
 codebase_snapshot.txt
+.env

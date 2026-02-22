@@ -1,7 +1,7 @@
 from edgar import Filing
 
 from config import Config
-from filing_path import FilingPath
+from paths import FilingPath
 
 
 def extract_content(filing: Filing) -> str:

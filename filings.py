@@ -7,11 +7,12 @@ from pathlib import Path
 import polars as pl
 
 from config import Config
-from filing_path import FilingPath
+from paths import FilingPath
 
 _SCHEMA = {
     "ticker": pl.String,
     "filing_date": pl.Date,
+    "accession_no": pl.String,
     "accepted_at": pl.Datetime("us", "UTC"),
     "earnings_time": pl.String,
 }
@@ -24,6 +25,7 @@ def _parse_row(path: Path) -> dict | None:
     return {
         "ticker": fp.ticker,
         "filing_date": fp.filing_date,
+        "accession_no": fp.accession_no,
         "accepted_at": fp.accepted_at,
     }
 

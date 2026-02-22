@@ -36,6 +36,7 @@ for ticker in config.tickers:
         .select(
             [
                 "filing_date",
+                "accession_no",
                 "accepted_at",
                 "earnings_time",
                 "pre_event_date",
