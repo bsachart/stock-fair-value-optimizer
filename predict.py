@@ -48,16 +48,45 @@ def query_model(
     if path.exists():
         return PredictionRecord.model_validate_json(path.read_text(encoding="utf-8"))
 
-    response = _client.chat.completions.create(
-        model=model,
-        messages=messages,
-        temperature=0.0,
-        response_format={"type": "json_object"},
-    )
+    try:
+        response = _client.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=0.0,
+            response_format={"type": "json_object"},
+        )
+    except Exception as e:
+        # Fallback if the model doesn't support json_object mode
+        # Catch various strings: "json_object", "response_format", "not supported"
+        err_msg = str(e).lower()
+        if any(x in err_msg for x in ["json_object", "response_format", "not supported"]):
+            response = _client.chat.completions.create(
+                model=model,
+                messages=messages,
+                temperature=0.0,
+            )
+        else:
+            raise e
+
     raw = response.choices[0].message.content or ""
+    clean_raw = raw.strip()
+
+    # Extract JSON from potential markdown or surrounding text
+    if "{" in clean_raw and "}" in clean_raw:
+        # If it looks like it has a JSON object, try to extract just the object
+        start = clean_raw.find("{")
+        end = clean_raw.rfind("}")
+        potential_json = clean_raw[start : end + 1]
+        try:
+            # Test if it's valid JSON; if so, use it
+            json.loads(potential_json)
+            clean_raw = potential_json
+        except json.JSONDecodeError:
+            # If not, fall back to whatever we had
+            pass
 
     try:
-        parsed = EarningsPrediction.model_validate(json.loads(raw))
+        parsed = EarningsPrediction.model_validate(json.loads(clean_raw))
     except (ValidationError, ValueError, json.JSONDecodeError) as e:
         raise ValueError(
             f"Failed to parse response for {ticker}/{accession_no} with {model}.\nRaw:\n{raw}"

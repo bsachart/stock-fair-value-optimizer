@@ -11,18 +11,14 @@ from paths import FilingPath
 from predict import list_free_models, query_model
 from prompt import build_messages
 
+free_models = list_free_models()
+print(f"Found {len(free_models)} free models")
+
 config = Config(
     tickers=["MSFT", "GOOGL", "AAPL", "NVO", "CROX", "INTC", "JPM", "C", "VIRT"],
     lookback_days=365,
-    models=[
-        "anthropic/claude-opus-4",
-        "openai/gpt-4o",
-        "google/gemini-2.0-flash-001",
-    ],
+    models=free_models[:5],  # Use the first 5 free models detected
 )
-
-free_models = list_free_models()
-print(f"Found {len(free_models)} free models: {free_models}")
 
 filings = load_all_filings(config)
 print(f"Loaded {len(filings)} filings across {filings['ticker'].n_unique()} tickers")
