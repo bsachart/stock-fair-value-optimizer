@@ -1,0 +1,170 @@
+"""
+Tests for the FastAPI endpoints using TestClient.
+"""
+
+from fastapi.testclient import TestClient
+
+import app as app_module
+from app import app
+from db import Database
+from schema import FilingRecord, PredictionRecord
+
+
+def _setup_test_db():
+    """Create and inject an in-memory DB for testing."""
+    test_db = Database(":memory:")
+    app_module.db = test_db
+    return test_db
+
+
+class TestFilingsAPI:
+    def setup_method(self):
+        self.test_db = _setup_test_db()
+        self.client = TestClient(app, raise_server_exceptions=True)
+
+    def teardown_method(self):
+        self.test_db.close()
+
+    def test_list_filings_empty(self):
+        resp = self.client.get("/api/filings")
+        assert resp.status_code == 200
+        assert resp.json()["filings"] == []
+
+    def test_get_filing_text_not_found(self):
+        resp = self.client.get("/api/filings/NOPE/000/text")
+        assert resp.status_code == 404
+
+    def test_list_filings_with_data(self):
+        self.test_db.upsert_filing(
+            FilingRecord(
+                ticker="AAPL",
+                accession_no="001",
+                filing_date="2025-05-01",
+                accepted_at="2025-05-01T20:00:00+00:00",
+                earnings_time="POST_MARKET",
+                press_release_text="Test text",
+                actual_t1d_return=0.05,
+                actual_t7d_return=-0.02,
+            )
+        )
+        resp = self.client.get("/api/filings")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert len(data["filings"]) == 1
+        assert data["filings"][0]["ticker"] == "AAPL"
+
+    def test_get_filing_text(self):
+        self.test_db.upsert_filing(
+            FilingRecord(
+                ticker="AAPL",
+                accession_no="001",
+                filing_date="2025-05-01",
+                accepted_at="2025-05-01T20:00:00+00:00",
+                earnings_time="POST_MARKET",
+                press_release_text="Full press release content here",
+            )
+        )
+        resp = self.client.get("/api/filings/AAPL/001/text")
+        assert resp.status_code == 200
+        assert "Full press release content" in resp.json()["press_release_text"]
+
+    def test_list_filings_filter_by_ticker(self):
+        self.test_db.upsert_filing(
+            FilingRecord(
+                ticker="AAPL",
+                accession_no="001",
+                filing_date="2025-05-01",
+                accepted_at="2025-05-01T20:00:00+00:00",
+                earnings_time="POST_MARKET",
+                press_release_text="AAPL text",
+            )
+        )
+        self.test_db.upsert_filing(
+            FilingRecord(
+                ticker="MSFT",
+                accession_no="002",
+                filing_date="2025-05-01",
+                accepted_at="2025-05-01T20:00:00+00:00",
+                earnings_time="POST_MARKET",
+                press_release_text="MSFT text",
+            )
+        )
+        resp = self.client.get("/api/filings?ticker=AAPL")
+        assert resp.status_code == 200
+        assert len(resp.json()["filings"]) == 1
+
+
+class TestPromptsAPI:
+    def setup_method(self):
+        self.test_db = _setup_test_db()
+        self.client = TestClient(app, raise_server_exceptions=True)
+
+    def teardown_method(self):
+        self.test_db.close()
+
+    def test_list_prompts_has_default(self):
+        resp = self.client.get("/api/prompts")
+        assert resp.status_code == 200
+        prompts = resp.json()["prompts"]
+        assert len(prompts) >= 1
+
+    def test_create_prompt(self):
+        resp = self.client.post("/api/prompts", json={"system_prompt": "Custom prompt"})
+        assert resp.status_code == 201
+        assert resp.json()["system_prompt"] == "Custom prompt"
+
+    def test_create_duplicate_prompt(self):
+        self.client.post("/api/prompts", json={"system_prompt": "Same"})
+        resp = self.client.post("/api/prompts", json={"system_prompt": "Same"})
+        assert resp.status_code == 201  # idempotent
+
+
+class TestEvaluationAPI:
+    def setup_method(self):
+        self.test_db = _setup_test_db()
+        self.client = TestClient(app, raise_server_exceptions=True)
+
+    def teardown_method(self):
+        self.test_db.close()
+
+    def test_evaluation_empty(self):
+        resp = self.client.get("/api/evaluation")
+        assert resp.status_code == 200
+        assert resp.json()["models"] == []
+
+    def test_evaluation_with_data(self):
+        self.test_db.upsert_filing(
+            FilingRecord(
+                ticker="AAPL",
+                accession_no="001",
+                filing_date="2025-05-01",
+                accepted_at="2025-05-01T20:00:00+00:00",
+                earnings_time="POST_MARKET",
+                press_release_text="test",
+                actual_t1d_return=0.05,
+                actual_t7d_return=-0.02,
+            )
+        )
+        prompt = self.test_db.save_prompt("test prompt")
+        self.test_db.upsert_prediction(
+            PredictionRecord(
+                ticker="AAPL",
+                accession_no="001",
+                model="test/model",
+                prompt_id=prompt.id,
+                predicted_t1d_return=0.03,
+                predicted_t7d_return=0.01,
+                reasoning="test",
+                raw_response="{}",
+                prompt_tokens=10,
+                completion_tokens=5,
+                queried_at="2026-03-02T00:00:00+00:00",
+            )
+        )
+
+        resp = self.client.get("/api/evaluation")
+        assert resp.status_code == 200
+        models = resp.json()["models"]
+        assert len(models) == 1
+        assert models[0]["model"] == "test/model"
+        assert models[0]["filing_count"] == 1

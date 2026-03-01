@@ -4,3 +4,10 @@ __pycache__
 codebase_snapshot.txt
 .env
 predictions
+
+# Build artifacts
+*.egg-info/
+build/
+dist/
+*.db
+*.log
