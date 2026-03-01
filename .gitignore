@@ -10,4 +10,22 @@ predictions
 build/
 dist/
 *.db
+*.db-shm
+*.db-wal
 *.log
+
+# Node
+node_modules
+.svelte-kit
+.vercel
+.netlify
+.pnpm-store
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# OS
+.DS_Store
+Thumbs.db

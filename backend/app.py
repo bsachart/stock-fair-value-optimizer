@@ -170,8 +170,19 @@ def fetch_filings(req: FetchRequest):
                 earnings_time = _classify_earnings_time(accepted_at)
 
                 try:
-                    text = _extract_press_release(f)
-                except Exception:
+                    # Attempt robust extraction with obj().press_releases
+                    # Note: f.obj() can be slow/timeout for large filings
+                    eight_k = f.obj()
+                    if eight_k.has_press_release:
+                        text = eight_k.press_releases[0].text()
+                    else:
+                        text = f.text()
+
+                    if not text or len(text) < 100:
+                        # Fallback to direct HTML extraction if it seems empty
+                        text = f.html() or ""
+                except Exception as e:
+                    print(f"Warning: Extraction failed for {ticker} {accession_no}: {e}")
                     text = ""
                 texts[accession_no] = text
 
