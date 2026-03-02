@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from schema import (
+    ComparisonResult,
     FilingRecord,
     ModelEvaluation,
     PredictionRecord,
@@ -287,3 +288,115 @@ class Database:
             )
             for r in rows
         ]
+
+    def get_comparison_details(
+        self, ticker: str | None = None, model: str | None = None
+    ) -> list[ComparisonResult]:
+        """Returns individual prediction-vs-actual comparisons.
+
+        Joins predictions with filings and computes error deltas so
+        callers never need to do the math themselves.
+        """
+        query = """
+            SELECT
+                p.ticker,
+                p.accession_no,
+                p.model,
+                f.filing_date,
+                p.predicted_t1d_return,
+                p.predicted_t7d_return,
+                f.actual_t1d_return,
+                f.actual_t7d_return,
+                p.reasoning
+            FROM predictions p
+            JOIN filings f ON p.ticker = f.ticker AND p.accession_no = f.accession_no
+            WHERE 1=1
+        """
+        params: list[str] = []
+        if ticker:
+            query += " AND p.ticker = ?"
+            params.append(ticker)
+        if model:
+            query += " AND p.model = ?"
+            params.append(model)
+        query += " ORDER BY f.filing_date DESC, p.model"
+
+        rows = self._conn.execute(query, params).fetchall()
+        results: list[ComparisonResult] = []
+        for r in rows:
+            actual_t1d = r["actual_t1d_return"]
+            actual_t7d = r["actual_t7d_return"]
+            pred_t1d = r["predicted_t1d_return"]
+            pred_t7d = r["predicted_t7d_return"]
+            error_t1d = round(abs(pred_t1d - actual_t1d), 6) if actual_t1d is not None else None
+            error_t7d = round(abs(pred_t7d - actual_t7d), 6) if actual_t7d is not None else None
+            results.append(
+                ComparisonResult(
+                    ticker=r["ticker"],
+                    accession_no=r["accession_no"],
+                    model=r["model"],
+                    filing_date=r["filing_date"],
+                    predicted_t1d_return=pred_t1d,
+                    predicted_t7d_return=pred_t7d,
+                    actual_t1d_return=actual_t1d,
+                    actual_t7d_return=actual_t7d,
+                    error_t1d=error_t1d,
+                    error_t7d=error_t7d,
+                    reasoning=r["reasoning"] or "",
+                )
+            )
+        return results
+
+    def get_top_misses(self, model: str | None = None, limit: int = 5) -> list[ComparisonResult]:
+        """Returns predictions with the highest absolute error (T+1).
+
+        Only includes predictions where actual returns are available.
+        """
+        query = """
+            SELECT
+                p.ticker,
+                p.accession_no,
+                p.model,
+                f.filing_date,
+                p.predicted_t1d_return,
+                p.predicted_t7d_return,
+                f.actual_t1d_return,
+                f.actual_t7d_return,
+                p.reasoning,
+                ABS(p.predicted_t1d_return - f.actual_t1d_return) as abs_error
+            FROM predictions p
+            JOIN filings f ON p.ticker = f.ticker AND p.accession_no = f.accession_no
+            WHERE f.actual_t1d_return IS NOT NULL
+        """
+        params: list = []
+        if model:
+            query += " AND p.model = ?"
+            params.append(model)
+        query += " ORDER BY abs_error DESC LIMIT ?"
+        params.append(limit)
+
+        rows = self._conn.execute(query, params).fetchall()
+        results: list[ComparisonResult] = []
+        for r in rows:
+            actual_t1d = r["actual_t1d_return"]
+            actual_t7d = r["actual_t7d_return"]
+            pred_t1d = r["predicted_t1d_return"]
+            pred_t7d = r["predicted_t7d_return"]
+            error_t1d = round(abs(pred_t1d - actual_t1d), 6) if actual_t1d is not None else None
+            error_t7d = round(abs(pred_t7d - actual_t7d), 6) if actual_t7d is not None else None
+            results.append(
+                ComparisonResult(
+                    ticker=r["ticker"],
+                    accession_no=r["accession_no"],
+                    model=r["model"],
+                    filing_date=r["filing_date"],
+                    predicted_t1d_return=pred_t1d,
+                    predicted_t7d_return=pred_t7d,
+                    actual_t1d_return=actual_t1d,
+                    actual_t7d_return=actual_t7d,
+                    error_t1d=error_t1d,
+                    error_t7d=error_t7d,
+                    reasoning=r["reasoning"] or "",
+                )
+            )
+        return results

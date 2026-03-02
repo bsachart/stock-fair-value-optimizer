@@ -134,3 +134,27 @@ class ModelEvaluation(BaseModel):
 
 class EvaluationResponse(BaseModel):
     models: list[ModelEvaluation]
+
+
+class ComparisonResult(BaseModel):
+    """A joined view of a prediction and its filing's actual returns."""
+
+    ticker: str
+    accession_no: str
+    model: str
+    filing_date: str
+    predicted_t1d_return: float
+    predicted_t7d_return: float
+    actual_t1d_return: float | None = None
+    actual_t7d_return: float | None = None
+    error_t1d: float | None = None
+    error_t7d: float | None = None
+    reasoning: str = ""
+
+
+class ComparisonDetailsResponse(BaseModel):
+    comparisons: list[ComparisonResult]
+
+
+class TopMissesResponse(BaseModel):
+    comparisons: list[ComparisonResult]

@@ -19,6 +19,7 @@ from openai import OpenAI
 from db import Database
 from returns import build_returns, fetch_prices
 from schema import (
+    ComparisonDetailsResponse,
     CreatePromptRequest,
     EvaluationResponse,
     FetchRequest,
@@ -35,6 +36,7 @@ from schema import (
     PromptsResponse,
     RunPredictionsRequest,
     RunPredictionsResponse,
+    TopMissesResponse,
 )
 
 # Market midday in UTC (1 PM ET)
@@ -381,3 +383,13 @@ def create_prompt(req: CreatePromptRequest):
 @app.get("/api/evaluation", response_model=EvaluationResponse)
 def get_evaluation(ticker: str | None = Query(None)):
     return EvaluationResponse(models=db.get_evaluation(ticker))
+
+
+@app.get("/api/evaluation/details", response_model=ComparisonDetailsResponse)
+def get_evaluation_details(ticker: str | None = Query(None), model: str | None = Query(None)):
+    return ComparisonDetailsResponse(comparisons=db.get_comparison_details(ticker, model))
+
+
+@app.get("/api/evaluation/top-misses", response_model=TopMissesResponse)
+def get_top_misses(model: str | None = Query(None), limit: int = Query(5, ge=1, le=50)):
+    return TopMissesResponse(comparisons=db.get_top_misses(model, limit))

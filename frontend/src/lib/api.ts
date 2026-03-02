@@ -11,6 +11,8 @@ import type {
   CreatePromptRequest,
   PromptRecord,
   EvaluationResponse,
+  ComparisonDetailsResponse,
+  TopMissesResponse,
 } from './types';
 
 const API_BASE = 'http://localhost:8000/api';
@@ -119,4 +121,24 @@ export const api = {
     request<EvaluationResponse>(
       `/evaluation${ticker ? `?ticker=${ticker}` : ''}`,
     ),
+
+  getEvaluationDetails: (ticker?: string, model?: string) => {
+    const params = new URLSearchParams();
+    if (ticker) params.append('ticker', ticker);
+    if (model) params.append('model', model);
+    const query = params.toString();
+    return request<ComparisonDetailsResponse>(
+      `/evaluation/details${query ? `?${query}` : ''}`,
+    );
+  },
+
+  getTopMisses: (model?: string, limit?: number) => {
+    const params = new URLSearchParams();
+    if (model) params.append('model', model);
+    if (limit) params.append('limit', String(limit));
+    const query = params.toString();
+    return request<TopMissesResponse>(
+      `/evaluation/top-misses${query ? `?${query}` : ''}`,
+    );
+  },
 };

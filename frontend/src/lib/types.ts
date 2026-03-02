@@ -114,3 +114,25 @@ export interface CreatePromptRequest {
 export interface EvaluationResponse {
   models: EvaluationMetric[];
 }
+
+export interface ComparisonResult {
+  ticker: string;
+  accession_no: string;
+  model: string;
+  filing_date: string;
+  predicted_t1d_return: number;
+  predicted_t7d_return: number;
+  actual_t1d_return: number | null;
+  actual_t7d_return: number | null;
+  error_t1d: number | null;
+  error_t7d: number | null;
+  reasoning: string;
+}
+
+export interface ComparisonDetailsResponse {
+  comparisons: ComparisonResult[];
+}
+
+export interface TopMissesResponse {
+  comparisons: ComparisonResult[];
+}
