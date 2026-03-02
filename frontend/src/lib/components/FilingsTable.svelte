@@ -12,6 +12,7 @@
   import { cn } from '$lib/utils';
   import { ArrowUpDown } from 'lucide-svelte';
   import type { FilingRecord } from '$lib/types';
+  import ReturnCell from './ReturnCell.svelte';
 
   let {
     filings = [],
@@ -73,24 +74,6 @@
   });
 </script>
 
-{#snippet returnCell(value: number | null)}
-  {#if value === null}
-    <span class="text-muted-foreground">-</span>
-  {:else}
-    <span
-      class={cn(
-        value > 0
-          ? 'text-green-600 dark:text-green-400'
-          : value < 0
-            ? 'text-red-600 dark:text-red-400'
-            : '',
-      )}
-    >
-      {(value * 100).toFixed(2)}%
-    </span>
-  {/if}
-{/snippet}
-
 <div class="rounded-md border">
   <Table.Root>
     <Table.Header>
@@ -134,7 +117,7 @@
           {#each row.getVisibleCells() as cell}
             <Table.Cell>
               {#if cell.column.id === 'actual_t1d_return' || cell.column.id === 'actual_t7d_return'}
-                {@render returnCell(cell.getValue() as number | null)}
+                <ReturnCell value={cell.getValue() as number | null} />
               {:else}
                 <FlexRender
                   content={cell.column.columnDef.cell}

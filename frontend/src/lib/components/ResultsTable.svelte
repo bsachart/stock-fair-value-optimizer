@@ -4,6 +4,7 @@
   import { Badge } from '$lib/components/ui/badge';
   import { ScrollArea } from '$lib/components/ui/scroll-area';
   import { cn } from '$lib/utils';
+  import ReturnCell from './ReturnCell.svelte';
 
   let { results = [] }: { results: PredictionResult[] } = $props();
 </script>
@@ -29,29 +30,11 @@
           >
             {res.model.split('/').pop()}
           </Table.Cell>
-          <Table.Cell
-            class={cn(
-              'text-right font-mono',
-              res.predicted_t1d_return > 0
-                ? 'text-green-600'
-                : res.predicted_t1d_return < 0
-                  ? 'text-red-600'
-                  : '',
-            )}
-          >
-            {(res.predicted_t1d_return * 100).toFixed(2)}%
+          <Table.Cell>
+            <ReturnCell value={res.predicted_t1d_return} />
           </Table.Cell>
-          <Table.Cell
-            class={cn(
-              'text-right font-mono',
-              res.predicted_t7d_return > 0
-                ? 'text-green-600'
-                : res.predicted_t7d_return < 0
-                  ? 'text-red-600'
-                  : '',
-            )}
-          >
-            {(res.predicted_t7d_return * 100).toFixed(2)}%
+          <Table.Cell>
+            <ReturnCell value={res.predicted_t7d_return} />
           </Table.Cell>
           <Table.Cell>
             {#if res.cached}

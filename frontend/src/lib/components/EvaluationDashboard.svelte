@@ -15,6 +15,7 @@
   import { Label } from '$lib/components/ui/label';
   import { Loader2, BarChart3 } from 'lucide-svelte';
   import { cn } from '$lib/utils';
+  import ReturnCell from './ReturnCell.svelte';
 
   let metrics = $state<EvaluationMetric[]>([]);
   let filings = $state<string[]>([]);
@@ -175,12 +176,12 @@
                   {m.model}
                 </Table.Cell>
                 <Table.Cell class="text-center">{m.filing_count}</Table.Cell>
-                <Table.Cell class="text-right font-mono text-sm"
-                  >{formatPct(m.mae_t1d)}</Table.Cell
-                >
-                <Table.Cell class="text-right font-mono text-sm"
-                  >{formatPct(m.mae_t7d)}</Table.Cell
-                >
+                <Table.Cell class="text-right">
+                  <ReturnCell value={m.mae_t1d} />
+                </Table.Cell>
+                <Table.Cell class="text-right">
+                  <ReturnCell value={m.mae_t7d} />
+                </Table.Cell>
                 <Table.Cell class="text-right">
                   <Badge
                     variant={(m.directional_accuracy_t1d || 0) > 0.5

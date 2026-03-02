@@ -15,21 +15,56 @@ import type {
 
 const API_BASE = 'http://localhost:8000/api';
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const resp = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...options?.headers,
-    },
-  });
+// Simple in-memory cache for static data
+const cache = new Map<string, { data: any; timestamp: number }>();
+const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 
-  if (!resp.ok) {
-    const err = await resp.json().catch(() => ({ detail: resp.statusText }));
-    throw new Error(err.detail || `Request failed with status ${resp.status}`);
+async function request<T>(
+  path: string,
+  options?: RequestInit,
+  useCache = false,
+): Promise<T> {
+  if (useCache && cache.has(path)) {
+    const entry = cache.get(path)!;
+    if (Date.now() - entry.timestamp < CACHE_TTL) {
+      return entry.data as T;
+    }
+    cache.delete(path);
   }
 
-  return resp.json();
+  try {
+    const resp = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        ...options?.headers,
+      },
+    });
+
+    if (!resp.ok) {
+      let message = `Request failed with status ${resp.status}`;
+      try {
+        const err = await resp.json();
+        message = err.detail || message;
+      } catch {
+        /* ignore parse error */
+      }
+      throw new Error(message);
+    }
+
+    const data = await resp.json();
+    if (useCache) {
+      cache.set(path, { data, timestamp: Date.now() });
+    }
+    return data;
+  } catch (e: any) {
+    if (e.name === 'TypeError' && e.message === 'Failed to fetch') {
+      throw new Error(
+        'Cannot connect to backend server. Make sure it is running on http://localhost:8000',
+      );
+    }
+    throw e;
+  }
 }
 
 export const api = {
@@ -64,15 +99,19 @@ export const api = {
   },
 
   // Models
-  listModels: () => request<ModelsResponse>('/models'),
+  listModels: () => request<ModelsResponse>('/models', undefined, true),
 
   // Prompts
-  listPrompts: () => request<PromptsResponse>('/prompts'),
+  listPrompts: () => request<PromptsResponse>('/prompts', undefined, true),
 
   createPrompt: (req: CreatePromptRequest) =>
     request<PromptRecord>('/prompts', {
       method: 'POST',
       body: JSON.stringify(req),
+    }).then((p) => {
+      // Invalidate prompts cache after creating a new one
+      cache.delete('/prompts');
+      return p;
     }),
 
   // Evaluation

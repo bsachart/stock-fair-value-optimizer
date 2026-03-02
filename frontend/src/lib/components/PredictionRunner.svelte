@@ -21,6 +21,8 @@
   import { Loader2, Play } from 'lucide-svelte';
   import { toast } from 'svelte-sonner';
   import ResultsTable from './ResultsTable.svelte';
+  import ModelSelector from './ModelSelector.svelte';
+  import FilingSelector from './FilingSelector.svelte';
 
   let models = $state<ModelInfo[]>([]);
   let prompts = $state<PromptRecord[]>([]);
@@ -111,35 +113,7 @@
           <CardDescription>Select models, filings, and prompt.</CardDescription>
         </CardHeader>
         <CardContent class="space-y-6">
-          <div class="space-y-2">
-            <Label>Models</Label>
-            <div
-              class="grid grid-cols-1 gap-2 max-h-48 overflow-y-auto border rounded-md p-2 bg-muted/20"
-            >
-              {#each models as model}
-                <div class="flex items-center space-x-2">
-                  <Checkbox
-                    id={model.id}
-                    checked={selectedModelIds.includes(model.id)}
-                    onCheckedChange={(checked) => {
-                      if (checked) {
-                        selectedModelIds = [...selectedModelIds, model.id];
-                      } else {
-                        selectedModelIds = selectedModelIds.filter(
-                          (id) => id !== model.id,
-                        );
-                      }
-                    }}
-                  />
-                  <Label
-                    for={model.id}
-                    class="text-xs truncate"
-                    title={model.id}>{model.name}</Label
-                  >
-                </div>
-              {/each}
-            </div>
-          </div>
+          <ModelSelector {models} bind:selectedIds={selectedModelIds} />
 
           <div class="space-y-2">
             <Label>Prompt</Label>
@@ -161,36 +135,7 @@
             </Select.Root>
           </div>
 
-          <div class="space-y-2">
-            <Label>Filings ({selectedFilingKeys.length} selected)</Label>
-            <div
-              class="grid grid-cols-1 gap-2 max-h-64 overflow-y-auto border rounded-md p-2 bg-muted/20"
-            >
-              {#each filings as filing}
-                {@const key = `${filing.ticker}:${filing.accession_no}`}
-                <div class="flex items-center space-x-2">
-                  <Checkbox
-                    id={key}
-                    checked={selectedFilingKeys.includes(key)}
-                    onCheckedChange={(checked) => {
-                      if (checked)
-                        selectedFilingKeys = [...selectedFilingKeys, key];
-                      else
-                        selectedFilingKeys = selectedFilingKeys.filter(
-                          (k) => k !== key,
-                        );
-                    }}
-                  />
-                  <Label for={key} class="text-xs cursor-pointer">
-                    <span class="font-bold">{filing.ticker}</span>
-                    <span class="text-muted-foreground ml-1"
-                      >{filing.filing_date}</span
-                    >
-                  </Label>
-                </div>
-              {/each}
-            </div>
-          </div>
+          <FilingSelector {filings} bind:selectedKeys={selectedFilingKeys} />
 
           <Button class="w-full" onclick={handleRun} disabled={running}>
             {#if running}
