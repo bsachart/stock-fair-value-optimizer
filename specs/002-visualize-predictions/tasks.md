@@ -39,13 +39,13 @@
 
 ### Tests for User Story 1 (MANDATORY) ⚠️
 
-- [ ] T007 [P] [US1] Integration test for `/api/evaluation/details` resolving joined actual vs predicted in `backend/tests/test_evaluation.py`
+- [x] T007 [P] [US1] Integration test for `/api/evaluation/details` resolving joined actual vs predicted in `backend/tests/test_evaluation.py`
 
 ### Implementation for User Story 1
 
-- [ ] T008 [P] [US1] Create `ComparisonCard.svelte` component in `frontend/src/lib/components/ComparisonCard.svelte` that computes and color-codes the delta
-- [ ] T009 [US1] Update `frontend/src/routes/+page.svelte` (Predictions Hub) to use `ComparisonCard` instead of text-heavy rows in the results view
-- [ ] T010 [US1] Implement expandable row / details sidebar for LLM reasoning text in the Predictions tab
+- [x] T008 [P] [US1] Create `ComparisonCard.svelte` component in `frontend/src/lib/components/ComparisonCard.svelte` that computes and color-codes the delta
+- [x] T009 [US1] Update `frontend/src/routes/+page.svelte` (Predictions Hub) to use `ComparisonCard` instead of text-heavy rows in the results view
+- [x] T010 [US1] Implement expandable row / details sidebar for LLM reasoning text in the Predictions tab
 
 **Checkpoint**: At this point, User Story 1 should be fully functional and testable independently.
 
@@ -59,9 +59,9 @@
 
 ### Implementation for User Story 2
 
-- [ ] T011 [P] [US2] Create or update top-level navigation in `frontend/src/routes/+layout.svelte` to contain links for Predictions and Evaluation
-- [ ] T012 [US2] Move Model Leaderboard and aggregate evaluation metrics out of `frontend/src/routes/+page.svelte`
-- [ ] T013 [US2] Create new route `frontend/src/routes/evaluation/+page.svelte` and place the Model Leaderboard there
+- [x] T011 [P] [US2] Create or update top-level navigation in `frontend/src/routes/+layout.svelte` to contain links for Predictions and Evaluation
+- [x] T012 [US2] Move Model Leaderboard and aggregate evaluation metrics out of `frontend/src/routes/+page.svelte`
+- [x] T013 [US2] Create new route `frontend/src/routes/evaluation/+page.svelte` and place the Model Leaderboard there
 
 **Checkpoint**: At this point, User Stories 1 AND 2 should both work independently.
 
@@ -75,9 +75,9 @@
 
 ### Implementation for User Story 3
 
-- [ ] T014 [P] [US3] Create `TickerPerformanceTimeline.svelte` in `frontend/src/lib/components/` using LayerChart
-- [ ] T015 [US3] Add ticker filtering dropdown to `frontend/src/routes/evaluation/+page.svelte`
-- [ ] T016 [US3] Wire up `TickerPerformanceTimeline` component to fetch and display `/api/evaluation/details` data when a ticker is selected
+- [x] T014 [P] [US3] Create `TickerPerformanceTimeline.svelte` in `frontend/src/lib/components/` using LayerChart
+- [x] T015 [US3] Add ticker filtering dropdown to `frontend/src/routes/evaluation/+page.svelte`
+- [x] T016 [US3] Wire up `TickerPerformanceTimeline` component to fetch and display `/api/evaluation/details` data when a ticker is selected
 
 **Checkpoint**: All models' predictions vs actuals for a ticker are visible on a timeline.
 
@@ -91,12 +91,12 @@
 
 ### Tests for User Story 4 (MANDATORY) ⚠️
 
-- [ ] T017 [P] [US4] Integration test for `/api/evaluation/top-misses` endpoint in `backend/tests/test_evaluation.py`
+- [x] T017 [P] [US4] Integration test for `/api/evaluation/top-misses` endpoint in `backend/tests/test_evaluation.py`
 
 ### Implementation for User Story 4
 
-- [ ] T018 [P] [US4] Create `TopMissesTable.svelte` in `frontend/src/lib/components/TopMissesTable.svelte`
-- [ ] T019 [US4] Add drill-down logic in `frontend/src/routes/evaluation/+page.svelte` when a user clicks a row in the Model Leaderboard
+- [x] T018 [P] [US4] Create `TopMissesTable.svelte` in `frontend/src/lib/components/TopMissesTable.svelte`
+- [x] T019 [US4] Add drill-down logic in `frontend/src/routes/evaluation/+page.svelte` when a user clicks a row in the Model Leaderboard
 
 **Checkpoint**: All user stories should now be independently functional.
 
@@ -106,9 +106,9 @@
 
 **Purpose**: Improvements that affect multiple user stories
 
-- [ ] T020 Run `ruff check .` and `pytest` in `backend/`
-- [ ] T021 Manual testing of the complete UI flows (run prediction, evaluate historical, view ticker timeline)
-- [ ] T022 Clean up unused or legacy prediction table components
+- [x] T020 Run `ruff check .` and `pytest` in `backend/`
+- [x] T021 Manual testing of the complete UI flows (run prediction, evaluate historical, view ticker timeline)
+- [x] T022 Clean up unused or legacy prediction table components
 
 ---
 

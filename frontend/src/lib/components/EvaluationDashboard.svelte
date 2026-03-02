@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from '$lib/api';
-  import type { EvaluationMetric } from '$lib/types';
+  import type { EvaluationMetric, ComparisonResult } from '$lib/types';
   import * as Table from '$lib/components/ui/table';
   import {
     Card,
@@ -13,14 +13,31 @@
   import * as Select from '$lib/components/ui/select';
   import { Badge } from '$lib/components/ui/badge';
   import { Label } from '$lib/components/ui/label';
-  import { Loader2, BarChart3 } from 'lucide-svelte';
+  import {
+    Loader2,
+    BarChart3,
+    TrendingUp,
+    Trophy,
+    Target,
+    Activity,
+  } from 'lucide-svelte';
   import { cn } from '$lib/utils';
   import ReturnCell from './ReturnCell.svelte';
+  import TickerPerformanceTimeline from './TickerPerformanceTimeline.svelte';
+  import TopMissesTable from './TopMissesTable.svelte';
 
   let metrics = $state<EvaluationMetric[]>([]);
   let filings = $state<string[]>([]);
   let selectedTicker = $state('ALL');
   let loading = $state(false);
+
+  /** Comparison details for timeline chart (loaded when ticker is selected) */
+  let comparisons = $state<ComparisonResult[]>([]);
+
+  /** Top misses (loaded on demand when user drills into a model) */
+  let topMisses = $state<ComparisonResult[]>([]);
+  let selectedModelForMisses = $state<string | null>(null);
+  let loadingMisses = $state(false);
 
   async function loadData() {
     loading = true;
@@ -35,10 +52,37 @@
           new Set(fResp.filings.map((f) => f.ticker)),
         ).sort();
       }
+
+      // Load comparison details when a specific ticker is selected
+      if (selectedTicker !== 'ALL') {
+        const detailsResp = await api.getEvaluationDetails(selectedTicker);
+        comparisons = detailsResp.comparisons;
+      } else {
+        comparisons = [];
+      }
     } catch (e) {
       console.error(e);
     } finally {
       loading = false;
+    }
+  }
+
+  async function handleModelDrillDown(model: string) {
+    if (selectedModelForMisses === model) {
+      // Toggle off
+      selectedModelForMisses = null;
+      topMisses = [];
+      return;
+    }
+    selectedModelForMisses = model;
+    loadingMisses = true;
+    try {
+      const resp = await api.getTopMisses(model, 5);
+      topMisses = resp.comparisons;
+    } catch (e) {
+      console.error(e);
+    } finally {
+      loadingMisses = false;
     }
   }
 
@@ -68,27 +112,43 @@
       : null,
   );
 
+  const lowestMaeModel = $derived(
+    metrics.length > 0
+      ? metrics.reduce(
+          (prev, curr) =>
+            (curr.mae_t1d || Infinity) < (prev.mae_t1d || Infinity)
+              ? curr
+              : prev,
+          metrics[0],
+        )
+      : null,
+  );
+
   const totalEvaluations = $derived(
     metrics.reduce((acc, m) => acc + m.filing_count, 0),
   );
+
+  const avgDirectionalAcc = $derived(
+    metrics.length > 0
+      ? metrics.reduce((acc, m) => acc + (m.directional_accuracy_t1d || 0), 0) /
+          metrics.length
+      : 0,
+  );
 </script>
 
-<div class="container px-4 py-6 md:py-10 space-y-10">
-  <div class="flex flex-col gap-2">
-    <h1 class="text-3xl md:text-5xl font-extrabold tracking-tight">
-      Earnings Evaluation
-    </h1>
-    <p class="text-lg text-muted-foreground max-w-2xl">
-      Assess performance metrics across different models based on T+1 day and
-      T+7 day returns.
-    </p>
-  </div>
-
+<div class="space-y-8">
+  <!-- Header with filter -->
   <div class="flex items-center justify-between">
     <div class="space-y-1">
-      <h2 class="text-2xl font-bold tracking-tight">Model Benchmarks</h2>
+      <h2 class="text-2xl font-bold tracking-tight">
+        {selectedTicker === 'ALL'
+          ? 'Global Leaderboard'
+          : `${selectedTicker} Leaderboard`}
+      </h2>
       <p class="text-muted-foreground">
-        Comparative performance metrics across all evaluated LLMs.
+        {selectedTicker === 'ALL'
+          ? 'Comparative performance metrics across all evaluated LLMs.'
+          : `Model performance filtered for ${selectedTicker} filings.`}
       </p>
     </div>
     <div class="flex items-center gap-4">
@@ -121,13 +181,37 @@
       </CardContent>
     </Card>
   {:else}
+    <!-- KPI Cards -->
     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-      {#if bestModel}
-        <Card>
+      {#if lowestMaeModel}
+        <Card class="border-l-4 border-l-emerald-500">
           <CardHeader class="pb-2">
-            <CardTitle class="text-sm font-medium"
-              >Top Model (T+1 Acc)</CardTitle
+            <CardTitle class="text-sm font-medium flex items-center gap-2">
+              <Trophy class="h-4 w-4 text-emerald-500" />
+              Lowest MAE (T+1)
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div
+              class="text-2xl font-bold truncate"
+              title={lowestMaeModel.model}
             >
+              {lowestMaeModel.model.split('/').pop()}
+            </div>
+            <p class="text-xs text-muted-foreground mt-1">
+              MAE: {formatPct(lowestMaeModel.mae_t1d)}
+            </p>
+          </CardContent>
+        </Card>
+      {/if}
+
+      {#if bestModel}
+        <Card class="border-l-4 border-l-blue-500">
+          <CardHeader class="pb-2">
+            <CardTitle class="text-sm font-medium flex items-center gap-2">
+              <Target class="h-4 w-4 text-blue-500" />
+              Best Direction (T+1)
+            </CardTitle>
           </CardHeader>
           <CardContent>
             <div class="text-2xl font-bold truncate" title={bestModel.model}>
@@ -142,7 +226,10 @@
 
       <Card>
         <CardHeader class="pb-2">
-          <CardTitle class="text-sm font-medium">Total Evaluations</CardTitle>
+          <CardTitle class="text-sm font-medium flex items-center gap-2">
+            <Activity class="h-4 w-4" />
+            Total Evaluations
+          </CardTitle>
         </CardHeader>
         <CardContent>
           <div class="text-2xl font-bold">{totalEvaluations}</div>
@@ -151,13 +238,36 @@
           </p>
         </CardContent>
       </Card>
+
+      <Card>
+        <CardHeader class="pb-2">
+          <CardTitle class="text-sm font-medium flex items-center gap-2">
+            <TrendingUp class="h-4 w-4" />
+            Avg. Direction Acc.
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div class="text-2xl font-bold">{formatPct(avgDirectionalAcc)}</div>
+          <p class="text-xs text-muted-foreground mt-1">
+            T+1 day average across models
+          </p>
+        </CardContent>
+      </Card>
     </div>
 
+    <!-- Model Leaderboard Table -->
     <Card>
+      <CardHeader>
+        <CardTitle>Model Rankings</CardTitle>
+        <CardDescription
+          >Click a model's MAE to see its top misses.</CardDescription
+        >
+      </CardHeader>
       <CardContent class="p-0">
         <Table.Root>
           <Table.Header>
             <Table.Row>
+              <Table.Head class="pl-6">Rank</Table.Head>
               <Table.Head>Model</Table.Head>
               <Table.Head class="text-center">Filings</Table.Head>
               <Table.Head class="text-right">MAE (T+1)</Table.Head>
@@ -167,8 +277,16 @@
             </Table.Row>
           </Table.Header>
           <Table.Body>
-            {#each metrics as m}
-              <Table.Row>
+            {#each metrics as m, i}
+              <Table.Row
+                class={cn(
+                  'transition-colors',
+                  selectedModelForMisses === m.model && 'bg-accent',
+                )}
+              >
+                <Table.Cell class="pl-6 font-mono text-muted-foreground">
+                  #{i + 1}
+                </Table.Cell>
                 <Table.Cell
                   class="font-medium max-w-[200px] truncate"
                   title={m.model}
@@ -177,7 +295,13 @@
                 </Table.Cell>
                 <Table.Cell class="text-center">{m.filing_count}</Table.Cell>
                 <Table.Cell class="text-right">
-                  <ReturnCell value={m.mae_t1d} />
+                  <button
+                    class="cursor-pointer hover:underline underline-offset-4 decoration-dashed"
+                    onclick={() => handleModelDrillDown(m.model)}
+                    title="Click to see top misses"
+                  >
+                    <ReturnCell value={m.mae_t1d} />
+                  </button>
                 </Table.Cell>
                 <Table.Cell class="text-right">
                   <ReturnCell value={m.mae_t7d} />
@@ -206,5 +330,19 @@
         </Table.Root>
       </CardContent>
     </Card>
+
+    <!-- Top Misses Drill-Down (US4) -->
+    {#if selectedModelForMisses}
+      <TopMissesTable
+        comparisons={topMisses}
+        model={selectedModelForMisses}
+        loading={loadingMisses}
+      />
+    {/if}
+
+    <!-- Ticker Performance Timeline (US3) — only when a specific ticker is selected -->
+    {#if selectedTicker !== 'ALL' && comparisons.length > 0}
+      <TickerPerformanceTimeline {comparisons} ticker={selectedTicker} />
+    {/if}
   {/if}
 </div>
