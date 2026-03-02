@@ -52,6 +52,9 @@
     }
   }
 
+  let totalJobs = $state(0);
+  let completedJobs = $state(0);
+
   async function handleRun() {
     if (selectedModelIds.length === 0 || selectedFilingKeys.length === 0) {
       toast.error('Select at least one model and one filing');
@@ -60,29 +63,59 @@
 
     running = true;
     results = [];
-    try {
-      const filingList = selectedFilingKeys.map((k) => {
-        const [ticker, accession_no] = k.split(':');
-        return { ticker, accession_no };
-      });
 
-      const resp = await api.runPredictions({
-        filings: filingList,
-        models: selectedModelIds,
-        prompt_id: selectedPromptId,
-      });
-
-      results = resp.predictions;
-      if (resp.errors.length > 0) {
-        toast.error(`${resp.errors.length} errors occurred during prediction`);
-      } else {
-        toast.success(`Successfully ran ${results.length} predictions`);
+    const jobs: { ticker: string; accession_no: string; model: string }[] = [];
+    for (const filingKey of selectedFilingKeys) {
+      const [ticker, accession_no] = filingKey.split(':');
+      for (const model of selectedModelIds) {
+        jobs.push({ ticker, accession_no, model });
       }
-    } catch (e: any) {
-      toast.error(e.message || 'Execution failed');
-    } finally {
-      running = false;
     }
+
+    totalJobs = jobs.length;
+    completedJobs = 0;
+    let errorCount = 0;
+
+    const CONCURRENCY = 4;
+    let i = 0;
+
+    async function worker() {
+      while (i < jobs.length) {
+        const job = jobs[i++];
+        try {
+          const resp = await api.runPredictions({
+            filings: [{ ticker: job.ticker, accession_no: job.accession_no }],
+            models: [job.model],
+            prompt_id: selectedPromptId,
+          });
+
+          if (resp.predictions.length > 0) {
+            results = [...results, ...resp.predictions];
+          }
+          if (resp.errors.length > 0) {
+            errorCount += resp.errors.length;
+          }
+        } catch (e) {
+          errorCount += 1;
+        } finally {
+          completedJobs += 1;
+        }
+      }
+    }
+
+    const workers = [];
+    for (let w = 0; w < Math.min(CONCURRENCY, jobs.length); w++) {
+      workers.push(worker());
+    }
+
+    await Promise.all(workers);
+
+    if (errorCount > 0) {
+      toast.error(`${errorCount} errors occurred during prediction`);
+    } else {
+      toast.success(`Successfully ran ${results.length} predictions`);
+    }
+    running = false;
   }
 
   onMount(() => {
@@ -158,21 +191,35 @@
             >Real-time prediction results and reasoning.</CardDescription
           >
         </CardHeader>
-        <CardContent class="flex-1 overflow-hidden">
-          {#if results.length > 0}
-            <ResultsTable {results} {filings} />
-          {:else if running}
-            <div
-              class="flex flex-col items-center justify-center h-64 space-y-4"
-            >
-              <Loader2 class="h-12 w-12 animate-spin text-primary" />
-              <p class="text-muted-foreground">
-                Generating predictions via OpenRouter...
-              </p>
+        <CardContent class="flex-1 overflow-hidden p-0 sm:p-6">
+          {#if results.length > 0 || running}
+            <div class="flex flex-col h-full">
+              {#if running}
+                <div class="px-4 py-3 mb-4 bg-muted/30 border rounded-lg">
+                  <div class="flex justify-between items-center mb-2 text-sm">
+                    <span class="font-medium flex items-center gap-2">
+                      <Loader2 class="h-4 w-4 animate-spin text-primary" />
+                      Processing Predictions
+                    </span>
+                    <span class="font-mono text-xs text-muted-foreground">
+                      {Math.round((completedJobs / (totalJobs || 1)) * 100)}% ({completedJobs}/{totalJobs})
+                    </span>
+                  </div>
+                  <div
+                    class="w-full bg-secondary h-2 rounded-full overflow-hidden"
+                  >
+                    <div
+                      class="bg-primary h-full transition-all duration-300 ease-out"
+                      style="width: {(completedJobs / (totalJobs || 1)) * 100}%"
+                    ></div>
+                  </div>
+                </div>
+              {/if}
+              <ResultsTable {results} {filings} />
             </div>
           {:else}
             <div
-              class="flex flex-col items-center justify-center h-64 text-muted-foreground space-y-2 border-2 border-dashed rounded-lg"
+              class="flex flex-col items-center justify-center h-64 text-muted-foreground space-y-2 border-2 border-dashed rounded-lg m-6 mt-0"
             >
               <Play class="h-12 w-12 opacity-20" />
               <p>Ready to run predictions.</p>
