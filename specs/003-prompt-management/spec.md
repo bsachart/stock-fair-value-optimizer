@@ -67,14 +67,14 @@ As a researcher, I want to see a clear metric of which prompt performed "better"
 - **FR-004**: A Comparison Run MUST execute predictions for the same Model-Filing pairs using both selected prompts.
 - **FR-005**: System MUST store which prompt was used for every prediction record.
 - **FR-006**: System MUST display a "Comparison View" showing side-by-side predictions for the two chosen prompts.
-- **FR-007**: System MUST calculate [NEEDS CLARIFICATION: Primary performance metric for prompt comparison?] for each prompt in the comparison.
-- **FR-008**: System MUST handle prompt edits via [NEEDS CLARIFICATION: Prompt history/versioning approach?].
+- **FR-007**: System MUST calculate R-squared (coefficient of determination) as the primary performance metric for prompt comparison.
+- **FR-008**: System MUST preserve previous prompt versions by duplicating the prompt during an edit (Clone-on-Edit approach).
 - **FR-009**: System MUST allow users to select a specific subset of filings and models for the comparison.
 
 ### Key Entities _(include if feature involves data)_
 
 - **Prompt**: Represents an LLM instruction template.
-  - Attributes: Name, Template Text, Creation Date, Last Modified.
+  - Attributes: Name, Template Text, Content Length (chars), Creation Date, Last Modified.
 - **Prediction**: (Existing entity, updated)
   - New Attribute: Prompt ID (link to the prompt used for this prediction).
 - **ComparisonRun**: Represents a collection of predictions made for comparison.
