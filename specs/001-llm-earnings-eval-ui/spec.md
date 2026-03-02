@@ -2,7 +2,7 @@
 
 **Feature Branch**: `001-llm-earnings-eval-ui`  
 **Created**: 2026-03-01  
-**Status**: Draft  
+**Status**: Implemented  
 **Input**: User description: "Svelte UI for fetching SEC earnings, testing LLM predictions, and evaluating model performance on return forecasting"
 
 ## User Scenarios & Testing _(mandatory)_

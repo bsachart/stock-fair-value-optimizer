@@ -1,6 +1,6 @@
 # Implementation Plan: LLM Earnings Evaluation UI
 
-**Branch**: `001-llm-earnings-eval-ui` | **Date**: 2026-03-02 | **Spec**: [spec.md](file:///home/bog/Documents/llm-earnings-report/specs/001-llm-earnings-eval-ui/spec.md)  
+**Branch**: `001-llm-earnings-eval-ui` | **Date**: 2026-03-02 | **Status**: Implemented | **Spec**: [spec.md](file:///home/bog/Documents/llm-earnings-report/specs/001-llm-earnings-eval-ui/spec.md)  
 **Input**: Feature specification from `/specs/001-llm-earnings-eval-ui/spec.md`
 
 ## Summary
