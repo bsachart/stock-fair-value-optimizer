@@ -4,3 +4,28 @@ __pycache__
 codebase_snapshot.txt
 .env
 predictions
+
+# Build artifacts
+*.egg-info/
+build/
+dist/
+*.db
+*.db-shm
+*.db-wal
+*.log
+
+# Node
+node_modules
+.svelte-kit
+.vercel
+.netlify
+.pnpm-store
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# OS
+.DS_Store
+Thumbs.db

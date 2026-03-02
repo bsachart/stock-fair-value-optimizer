@@ -1,0 +1,289 @@
+"""
+SQLite deep module — hides all database complexity behind a simple interface.
+
+All SQL lives here. Callers interact only with Pydantic models.
+"""
+
+import hashlib
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+
+from schema import (
+    FilingRecord,
+    ModelEvaluation,
+    PredictionRecord,
+    PromptRecord,
+)
+
+_DEFAULT_DB_PATH = Path(__file__).parent / "earnings.db"
+
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS filings (
+    ticker TEXT NOT NULL,
+    accession_no TEXT NOT NULL,
+    filing_date TEXT NOT NULL,
+    accepted_at TEXT NOT NULL,
+    earnings_time TEXT NOT NULL CHECK (earnings_time IN ('PRE_MARKET', 'POST_MARKET')),
+    press_release_text TEXT NOT NULL,
+    actual_t1d_return REAL,
+    actual_t7d_return REAL,
+    PRIMARY KEY (ticker, accession_no)
+);
+
+CREATE TABLE IF NOT EXISTS predictions (
+    ticker TEXT NOT NULL,
+    accession_no TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_id TEXT NOT NULL,
+    predicted_t1d_return REAL NOT NULL,
+    predicted_t7d_return REAL NOT NULL,
+    reasoning TEXT DEFAULT '',
+    raw_response TEXT NOT NULL,
+    prompt_tokens INTEGER NOT NULL,
+    completion_tokens INTEGER NOT NULL,
+    queried_at TEXT NOT NULL,
+    PRIMARY KEY (ticker, accession_no, model, prompt_id),
+    FOREIGN KEY (ticker, accession_no) REFERENCES filings (ticker, accession_no),
+    FOREIGN KEY (prompt_id) REFERENCES prompts (id)
+);
+
+CREATE TABLE IF NOT EXISTS prompts (
+    id TEXT PRIMARY KEY,
+    system_prompt TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"""
+
+_DEFAULT_PROMPT = (
+    "You are a quantitative analyst. You will be given an earnings press release.\n"
+    "Predict the stock's short-term price returns after the release.\n\n"
+    "CRITICAL: You MUST respond with a valid JSON object containing exactly these three fields:\n"
+    '  "reasoning": a concise explanation of the bullish/bearish drivers found in the text\n'
+    '  "t1d_return": predicted return on the first trading day (decimal, e.g. 0.05 for +5%)\n'
+    '  "t7d_return": predicted return over 7 calendar days (decimal, e.g. -0.03 for -3%)\n\n'
+    "Do not include any text, markdown formatting, or preamble outside the JSON object."
+)
+
+
+def _prompt_hash(text: str) -> str:
+    """Deterministic short hash for prompt content."""
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+class Database:
+    """Encapsulates all database operations.
+
+    Usage:
+        db = Database()             # uses default path
+        db = Database(":memory:")   # for tests
+    """
+
+    def __init__(self, db_path: str | Path = _DEFAULT_DB_PATH) -> None:
+        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA foreign_keys=ON")
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        self._conn.executescript(_SCHEMA_SQL)
+        # Ensure default prompt exists
+        self._ensure_default_prompt()
+        self._conn.commit()
+
+    def _ensure_default_prompt(self) -> None:
+        prompt_id = _prompt_hash(_DEFAULT_PROMPT)
+        existing = self._conn.execute(
+            "SELECT id FROM prompts WHERE id = ?", (prompt_id,)
+        ).fetchone()
+        if not existing:
+            self._conn.execute(
+                "INSERT INTO prompts (id, system_prompt, created_at) VALUES (?, ?, ?)",
+                (prompt_id, _DEFAULT_PROMPT, datetime.now(tz=UTC).isoformat()),
+            )
+
+    def close(self) -> None:
+        self._conn.close()
+
+    # --- Filings ---
+
+    def upsert_filing(self, filing: FilingRecord) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO filings (
+                ticker, accession_no, filing_date, accepted_at,
+                earnings_time, press_release_text,
+                actual_t1d_return, actual_t7d_return
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (ticker, accession_no) DO UPDATE SET
+                filing_date = excluded.filing_date,
+                accepted_at = excluded.accepted_at,
+                earnings_time = excluded.earnings_time,
+                press_release_text = excluded.press_release_text,
+                actual_t1d_return = excluded.actual_t1d_return,
+                actual_t7d_return = excluded.actual_t7d_return
+            """,
+            (
+                filing.ticker,
+                filing.accession_no,
+                filing.filing_date,
+                filing.accepted_at,
+                filing.earnings_time,
+                filing.press_release_text,
+                filing.actual_t1d_return,
+                filing.actual_t7d_return,
+            ),
+        )
+        self._conn.commit()
+
+    def get_filings(self, ticker: str | None = None) -> list[FilingRecord]:
+        if ticker:
+            rows = self._conn.execute(
+                "SELECT * FROM filings WHERE ticker = ? ORDER BY filing_date DESC", (ticker,)
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM filings ORDER BY ticker, filing_date DESC"
+            ).fetchall()
+        return [FilingRecord(**dict(r)) for r in rows]
+
+    def get_filing(self, ticker: str, accession_no: str) -> FilingRecord | None:
+        row = self._conn.execute(
+            "SELECT * FROM filings WHERE ticker = ? AND accession_no = ?",
+            (ticker, accession_no),
+        ).fetchone()
+        return FilingRecord(**dict(row)) if row else None
+
+    # --- Predictions ---
+
+    def upsert_prediction(self, pred: PredictionRecord) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO predictions (
+                ticker, accession_no, model, prompt_id,
+                predicted_t1d_return, predicted_t7d_return,
+                reasoning, raw_response,
+                prompt_tokens, completion_tokens, queried_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (ticker, accession_no, model, prompt_id) DO UPDATE SET
+                predicted_t1d_return = excluded.predicted_t1d_return,
+                predicted_t7d_return = excluded.predicted_t7d_return,
+                reasoning = excluded.reasoning,
+                raw_response = excluded.raw_response,
+                prompt_tokens = excluded.prompt_tokens,
+                completion_tokens = excluded.completion_tokens,
+                queried_at = excluded.queried_at
+            """,
+            (
+                pred.ticker,
+                pred.accession_no,
+                pred.model,
+                pred.prompt_id,
+                pred.predicted_t1d_return,
+                pred.predicted_t7d_return,
+                pred.reasoning,
+                pred.raw_response,
+                pred.prompt_tokens,
+                pred.completion_tokens,
+                pred.queried_at,
+            ),
+        )
+        self._conn.commit()
+
+    def get_prediction(
+        self, ticker: str, accession_no: str, model: str, prompt_id: str
+    ) -> PredictionRecord | None:
+        row = self._conn.execute(
+            "SELECT * FROM predictions"
+            " WHERE ticker = ? AND accession_no = ?"
+            " AND model = ? AND prompt_id = ?",
+            (ticker, accession_no, model, prompt_id),
+        ).fetchone()
+        return PredictionRecord(**dict(row)) if row else None
+
+    def get_predictions(
+        self, ticker: str | None = None, model: str | None = None
+    ) -> list[PredictionRecord]:
+        query = "SELECT * FROM predictions WHERE 1=1"
+        params: list[str] = []
+        if ticker:
+            query += " AND ticker = ?"
+            params.append(ticker)
+        if model:
+            query += " AND model = ?"
+            params.append(model)
+        query += " ORDER BY ticker, accession_no, model"
+        rows = self._conn.execute(query, params).fetchall()
+        return [PredictionRecord(**dict(r)) for r in rows]
+
+    # --- Prompts ---
+
+    def save_prompt(self, system_prompt: str) -> PromptRecord:
+        prompt_id = _prompt_hash(system_prompt)
+        now = datetime.now(tz=UTC).isoformat()
+        self._conn.execute(
+            "INSERT OR IGNORE INTO prompts (id, system_prompt, created_at) VALUES (?, ?, ?)",
+            (prompt_id, system_prompt, now),
+        )
+        self._conn.commit()
+        row = self._conn.execute("SELECT * FROM prompts WHERE id = ?", (prompt_id,)).fetchone()
+        return PromptRecord(**dict(row))
+
+    def get_prompts(self) -> list[PromptRecord]:
+        rows = self._conn.execute("SELECT * FROM prompts ORDER BY created_at DESC").fetchall()
+        return [PromptRecord(**dict(r)) for r in rows]
+
+    def get_prompt(self, prompt_id: str) -> PromptRecord | None:
+        row = self._conn.execute("SELECT * FROM prompts WHERE id = ?", (prompt_id,)).fetchone()
+        return PromptRecord(**dict(row)) if row else None
+
+    def get_default_prompt_id(self) -> str:
+        return _prompt_hash(_DEFAULT_PROMPT)
+
+    # --- Evaluation ---
+
+    def get_evaluation(self, ticker: str | None = None) -> list[ModelEvaluation]:
+        """Computes MAE and directional accuracy per model.
+
+        Joins predictions with filings to compare predicted vs. actual returns.
+        Only includes filings where actual returns are available.
+        """
+        query = """
+            SELECT
+                p.model,
+                COUNT(*) as filing_count,
+                AVG(ABS(p.predicted_t1d_return - f.actual_t1d_return)) as mae_t1d,
+                AVG(ABS(p.predicted_t7d_return - f.actual_t7d_return)) as mae_t7d,
+                AVG(CASE
+                    WHEN (p.predicted_t1d_return >= 0) = (f.actual_t1d_return >= 0)
+                    THEN 1.0 ELSE 0.0
+                END) as directional_accuracy_t1d,
+                AVG(CASE
+                    WHEN (p.predicted_t7d_return >= 0) = (f.actual_t7d_return >= 0)
+                    THEN 1.0 ELSE 0.0
+                END) as directional_accuracy_t7d
+            FROM predictions p
+            JOIN filings f ON p.ticker = f.ticker AND p.accession_no = f.accession_no
+            WHERE f.actual_t1d_return IS NOT NULL AND f.actual_t7d_return IS NOT NULL
+        """
+        params: list[str] = []
+        if ticker:
+            query += " AND p.ticker = ?"
+            params.append(ticker)
+        query += " GROUP BY p.model ORDER BY mae_t1d ASC"
+
+        rows = self._conn.execute(query, params).fetchall()
+        return [
+            ModelEvaluation(
+                model=r["model"],
+                filing_count=r["filing_count"],
+                mae_t1d=round(r["mae_t1d"], 6),
+                mae_t7d=round(r["mae_t7d"], 6),
+                directional_accuracy_t1d=round(r["directional_accuracy_t1d"], 4),
+                directional_accuracy_t7d=round(r["directional_accuracy_t7d"], 4),
+            )
+            for r in rows
+        ]

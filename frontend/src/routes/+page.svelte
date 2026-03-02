@@ -1,0 +1,148 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { api } from '$lib/api';
+  import type { FilingRecord } from '$lib/types';
+  import FilingsTable from '$lib/components/FilingsTable.svelte';
+  import { Input } from '$lib/components/ui/input';
+  import { Button } from '$lib/components/ui/button';
+  import {
+    Card,
+    CardContent,
+    CardHeader,
+    CardTitle,
+    CardDescription,
+  } from '$lib/components/ui/card';
+  import { Loader2, RefreshCw } from 'lucide-svelte';
+  import * as Dialog from '$lib/components/ui/dialog';
+  import PressReleasePanel from '$lib/components/PressReleasePanel.svelte';
+  import { toast } from 'svelte-sonner';
+
+  let filings = $state<FilingRecord[]>([]);
+  let loading = $state(false);
+  let tickerInput = $state('');
+  let lookbackDays = $state(365);
+  let fetching = $state(false);
+
+  let selectedFiling = $state<FilingRecord | null>(null);
+  let isDialogOpen = $state(false);
+
+  async function loadFilings() {
+    loading = true;
+    try {
+      const resp = await api.listFilings();
+      filings = resp.filings;
+    } catch (e) {
+      console.error(e);
+      toast.error('Failed to load filings');
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function handleFetch() {
+    if (!tickerInput) return;
+    fetching = true;
+    try {
+      const tickers = tickerInput.split(',').map((s) => s.trim().toUpperCase());
+      const resp = await api.fetchFilings({
+        tickers,
+        lookback_days: lookbackDays,
+      });
+      if (resp.errors.length > 0) {
+        resp.errors.forEach((err) =>
+          toast.error(`Error for ${err.ticker}: ${err.error}`),
+        );
+      }
+      toast.success(`Fetched filings for ${tickers.join(', ')}`);
+      await loadFilings();
+    } catch (e: any) {
+      toast.error(e.message || 'Fetch failed');
+    } finally {
+      fetching = false;
+    }
+  }
+
+  function handleRowClick(filing: FilingRecord) {
+    selectedFiling = filing;
+    isDialogOpen = true;
+  }
+
+  onMount(() => {
+    loadFilings();
+  });
+</script>
+
+<div class="container px-4 py-6 md:py-10 space-y-10">
+  <div class="flex flex-col gap-2">
+    <h1 class="text-3xl md:text-5xl font-extrabold tracking-tight">
+      Earnings Filings
+    </h1>
+    <p class="text-lg text-muted-foreground max-w-2xl">
+      Fetch and browse SEC 8-K (Item 2.02) filings with calculated returns.
+    </p>
+  </div>
+
+  <Card>
+    <CardHeader>
+      <CardTitle>Fetch New Filings</CardTitle>
+      <CardDescription
+        >Enter stock stickers separated by commas to fetch recent earnings
+        reports.</CardDescription
+      >
+    </CardHeader>
+    <CardContent>
+      <div class="flex items-end gap-4">
+        <div class="grid w-full max-w-sm items-center gap-1.5">
+          <label for="tickers" class="text-sm font-medium">Tickers</label>
+          <Input
+            id="tickers"
+            placeholder="AAPL, MSFT, GOOGL"
+            bind:value={tickerInput}
+          />
+        </div>
+        <div class="grid w-32 items-center gap-1.5">
+          <label for="lookback" class="text-sm font-medium"
+            >Lookback (Days)</label
+          >
+          <Input id="lookback" type="number" bind:value={lookbackDays} />
+        </div>
+        <Button onclick={handleFetch} disabled={fetching}>
+          {#if fetching}
+            <Loader2 class="mr-2 h-4 w-4 animate-spin" />
+            Fetching...
+          {:else}
+            <RefreshCw class="mr-2 h-4 w-4" />
+            Fetch Filings
+          {/if}
+        </Button>
+      </div>
+    </CardContent>
+  </Card>
+
+  <Card>
+    <CardHeader>
+      <CardTitle>Stored Filings</CardTitle>
+    </CardHeader>
+    <CardContent>
+      {#if loading && filings.length === 0}
+        <div class="flex justify-center py-12">
+          <Loader2 class="h-8 w-8 animate-spin text-muted-foreground" />
+        </div>
+      {:else}
+        <FilingsTable {filings} onRowClick={handleRowClick} />
+      {/if}
+    </CardContent>
+  </Card>
+</div>
+
+<Dialog.Root bind:open={isDialogOpen}>
+  <Dialog.Content class="sm:max-w-[900px] h-[85vh] flex flex-col">
+    {#if selectedFiling}
+      <PressReleasePanel
+        text={selectedFiling.press_release_text}
+        ticker={selectedFiling.ticker}
+        accessionNo={selectedFiling.accession_no}
+      />
+    {/if}
+  </Dialog.Content>
+</Dialog.Root>
