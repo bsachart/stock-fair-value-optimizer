@@ -21,11 +21,11 @@
 
 **⚠️ CRITICAL**: No user story work can begin until this phase is complete
 
-- [ ] T002 Update Database schema/queries in `backend/db.py` to support `ComparisonResult` fetching
-- [ ] T003 Update Pydantic schemas in `backend/schema.py` for new evaluation models and comparison responses
-- [ ] T004 Implement new evaluation endpoints `/api/evaluation/details` and `/api/evaluation/top-misses` in `backend/app.py`
-- [ ] T005 Update frontend types in `frontend/src/lib/types.ts` for `ComparisonResult` and API definitions
-- [ ] T006 Implement API fetching functions in `frontend/src/lib/api.ts` for details and top-misses
+- [x] T002 Update Database schema/queries in `backend/db.py` to support `ComparisonResult` fetching
+- [x] T003 Update Pydantic schemas in `backend/schema.py` for new evaluation models and comparison responses
+- [x] T004 Implement new evaluation endpoints `/api/evaluation/details` and `/api/evaluation/top-misses` in `backend/app.py`
+- [x] T005 Update frontend types in `frontend/src/lib/types.ts` for `ComparisonResult` and API definitions
+- [x] T006 Implement API fetching functions in `frontend/src/lib/api.ts` for details and top-misses
 
 **Checkpoint**: Foundation ready - backend provides all needed comparison data.
 

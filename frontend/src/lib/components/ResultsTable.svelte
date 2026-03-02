@@ -1,59 +1,30 @@
 <script lang="ts">
-  import type { PredictionResult } from '$lib/types';
-  import * as Table from '$lib/components/ui/table';
-  import { Badge } from '$lib/components/ui/badge';
+  import type { PredictionResult, FilingRecord } from '$lib/types';
   import { ScrollArea } from '$lib/components/ui/scroll-area';
-  import { cn } from '$lib/utils';
-  import ReturnCell from './ReturnCell.svelte';
+  import ComparisonCard from './ComparisonCard.svelte';
 
-  let { results = [] }: { results: PredictionResult[] } = $props();
+  let {
+    results = [],
+    filings = [],
+  }: {
+    results: PredictionResult[];
+    filings: FilingRecord[];
+  } = $props();
+
+  /** Build a lookup map: "ticker:accession_no" -> FilingRecord */
+  const filingsMap = $derived(
+    new Map(filings.map((f) => [`${f.ticker}:${f.accession_no}`, f])),
+  );
 </script>
 
-<ScrollArea class="h-[600px] pr-4">
-  <Table.Root>
-    <Table.Header>
-      <Table.Row>
-        <Table.Head>Ticker</Table.Head>
-        <Table.Head>Model</Table.Head>
-        <Table.Head class="text-right">T+1 Prediction</Table.Head>
-        <Table.Head class="text-right">T+7 Prediction</Table.Head>
-        <Table.Head>Status</Table.Head>
-      </Table.Row>
-    </Table.Header>
-    <Table.Body>
-      {#each results as res}
-        <Table.Row>
-          <Table.Cell class="font-medium">{res.ticker}</Table.Cell>
-          <Table.Cell
-            class="text-xs text-muted-foreground truncate max-w-[150px]"
-            title={res.model}
-          >
-            {res.model.split('/').pop()}
-          </Table.Cell>
-          <Table.Cell>
-            <ReturnCell value={res.predicted_t1d_return} />
-          </Table.Cell>
-          <Table.Cell>
-            <ReturnCell value={res.predicted_t7d_return} />
-          </Table.Cell>
-          <Table.Cell>
-            {#if res.cached}
-              <Badge variant="outline">Cached</Badge>
-            {:else}
-              <Badge variant="default">New</Badge>
-            {/if}
-          </Table.Cell>
-        </Table.Row>
-        <Table.Row class="bg-muted/30">
-          <Table.Cell
-            colspan={5}
-            class="text-xs italic text-muted-foreground py-2 px-4 leading-relaxed"
-          >
-            <span class="font-bold not-italic mr-2">Reasoning:</span>
-            {res.reasoning}
-          </Table.Cell>
-        </Table.Row>
-      {/each}
-    </Table.Body>
-  </Table.Root>
+<ScrollArea class="h-[600px] pr-2">
+  <div class="grid gap-3">
+    {#each results as result}
+      <ComparisonCard
+        prediction={result}
+        filing={filingsMap.get(`${result.ticker}:${result.accession_no}`) ??
+          null}
+      />
+    {/each}
+  </div>
 </ScrollArea>

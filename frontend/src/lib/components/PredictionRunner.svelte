@@ -160,7 +160,7 @@
         </CardHeader>
         <CardContent class="flex-1 overflow-hidden">
           {#if results.length > 0}
-            <ResultsTable {results} />
+            <ResultsTable {results} {filings} />
           {:else if running}
             <div
               class="flex flex-col items-center justify-center h-64 space-y-4"
