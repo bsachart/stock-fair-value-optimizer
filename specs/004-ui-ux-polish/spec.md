@@ -2,7 +2,7 @@
 
 **Feature Branch**: `004-ui-ux-polish`  
 **Created**: 2026-03-03  
-**Status**: Draft  
+**Status**: Completed  
 **Input**: User description: "improve the UI. Think of user journeys to improve the UI and and make it more polished and more intuitive. use shadcn x svelte ui components that can improve the flow."
 
 ## User Scenarios & Testing _(mandatory)_
