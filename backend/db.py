@@ -63,7 +63,6 @@ CREATE TABLE IF NOT EXISTS prompts (
 );
 
 CREATE INDEX IF NOT EXISTS idx_predictions_prompt_id ON predictions(prompt_id);
-CREATE INDEX IF NOT EXISTS idx_prompts_content_hash ON prompts(content_hash);
 """
 
 _DEFAULT_PROMPT = (
@@ -141,6 +140,9 @@ class Database:
                     "UPDATE prompts SET content_hash = ? WHERE id = ?",
                     (_prompt_hash(r["system_prompt"].strip()), r["id"]),
                 )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_prompts_content_hash ON prompts(content_hash);"
+        )
 
     def _ensure_default_prompt(self) -> None:
         prompt_id = "default"
