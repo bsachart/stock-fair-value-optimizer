@@ -21,7 +21,7 @@
   import * as Select from '$lib/components/ui/select';
   import * as Tooltip from '$lib/components/ui/tooltip';
   import { Skeleton } from '$lib/components/ui/skeleton';
-  import { Loader2, Play } from 'lucide-svelte';
+  import { LoaderCircle, Play } from 'lucide-svelte';
   import { toast } from 'svelte-sonner';
   import ResultsTable from './ResultsTable.svelte';
   import ComparisonCard from './ComparisonCard.svelte';
@@ -285,7 +285,7 @@
             {#if canRun}
               <Button class="w-full" onclick={handleRun} disabled={running}>
                 {#if running}
-                  <Loader2 class="mr-2 h-4 w-4 animate-spin" />
+                  <LoaderCircle class="mr-2 h-4 w-4 animate-spin" />
                   Running...
                 {:else}
                   <Play class="mr-2 h-4 w-4" />
@@ -332,7 +332,9 @@
                   <div class="px-4 py-3 mb-4 bg-muted/30 border rounded-lg">
                     <div class="flex justify-between items-center mb-2 text-sm">
                       <span class="font-medium flex items-center gap-2">
-                        <Loader2 class="h-4 w-4 animate-spin text-primary" />
+                        <LoaderCircle
+                          class="h-4 w-4 animate-spin text-primary"
+                        />
                         Processing Predictions
                       </span>
                       <span class="font-mono text-xs text-muted-foreground">
@@ -369,7 +371,7 @@
                   <div
                     class="flex items-center justify-center h-64 text-muted-foreground"
                   >
-                    <Loader2 class="h-8 w-8 animate-spin text-primary" />
+                    <LoaderCircle class="h-8 w-8 animate-spin text-primary" />
                     <span class="ml-4">Running comparison...</span>
                   </div>
                 {:else if compareResults}

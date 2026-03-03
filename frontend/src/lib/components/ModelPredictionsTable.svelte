@@ -10,7 +10,7 @@
   import * as Table from '$lib/components/ui/table';
   import * as Dialog from '$lib/components/ui/dialog';
   import { Badge } from '$lib/components/ui/badge';
-  import { Loader2, List, ArrowUpDown } from 'lucide-svelte';
+  import { LoaderCircle, List, ArrowUpDown } from 'lucide-svelte';
   import { cn } from '$lib/utils';
 
   let {
@@ -100,7 +100,7 @@
   <CardContent>
     {#if loading}
       <div class="flex justify-center py-8">
-        <Loader2 class="h-8 w-8 animate-spin text-muted-foreground" />
+        <LoaderCircle class="h-8 w-8 animate-spin text-muted-foreground" />
       </div>
     {:else if comparisons.length === 0}
       <p class="text-sm text-muted-foreground py-4">

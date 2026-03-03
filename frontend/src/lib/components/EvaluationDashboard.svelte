@@ -14,7 +14,7 @@
   import { Badge } from '$lib/components/ui/badge';
   import { Label } from '$lib/components/ui/label';
   import {
-    Loader2,
+    LoaderCircle,
     BarChart3,
     TrendingUp,
     Trophy,
@@ -32,7 +32,7 @@
   let filings = $state<string[]>([]);
   let prompts = $state<{ id: string; name: string }[]>([]);
   let selectedTicker = $state('ALL');
-  let selectedPromptId = $state('ALL');
+  let selectedPromptId = $state('');
   let loading = $state(false);
 
   /** Comparison details for timeline chart (loaded when ticker is selected) */
@@ -80,9 +80,17 @@
   async function loadData() {
     loading = true;
     try {
+      if (prompts.length === 0) {
+        const pResp = await api.listPrompts();
+        prompts = pResp.prompts;
+      }
+
+      if (!selectedPromptId && prompts.length > 0) {
+        selectedPromptId = prompts[0].id;
+      }
+
       const tickerParam = selectedTicker === 'ALL' ? undefined : selectedTicker;
-      const promptParam =
-        selectedPromptId === 'ALL' ? undefined : selectedPromptId;
+      const promptParam = selectedPromptId;
 
       const resp = await api.getEvaluation(tickerParam, promptParam);
       metrics = resp.models;
@@ -92,11 +100,6 @@
         filings = Array.from(
           new Set(fResp.filings.map((f) => f.ticker)),
         ).sort();
-      }
-
-      if (prompts.length === 0) {
-        const pResp = await api.listPrompts();
-        prompts = pResp.prompts;
       }
 
       // Load comparison details when a specific ticker is selected
@@ -130,7 +133,7 @@
       const resp = await api.getEvaluationDetails(
         undefined,
         model,
-        selectedPromptId === 'ALL' ? undefined : selectedPromptId,
+        selectedPromptId,
       );
       modelPredictions = resp.comparisons;
     } catch (e) {
@@ -210,13 +213,10 @@
         <Label for="prompt-filter">Prompt</Label>
         <Select.Root type="single" bind:value={selectedPromptId}>
           <Select.Trigger class="w-[180px]">
-            {selectedPromptId === 'ALL'
-              ? 'All Prompts'
-              : prompts.find((p) => p.id === selectedPromptId)?.name ||
-                selectedPromptId}
+            {prompts.find((p) => p.id === selectedPromptId)?.name ||
+              'Select Prompt'}
           </Select.Trigger>
           <Select.Content>
-            <Select.Item value="ALL">All Prompts</Select.Item>
             {#each prompts as prompt}
               <Select.Item value={prompt.id}>{prompt.name}</Select.Item>
             {/each}
@@ -242,7 +242,7 @@
 
   {#if loading}
     <div class="flex justify-center py-24">
-      <Loader2 class="h-12 w-12 animate-spin text-muted-foreground" />
+      <LoaderCircle class="h-12 w-12 animate-spin text-muted-foreground" />
     </div>
   {:else if metrics.length === 0}
     <Card>
