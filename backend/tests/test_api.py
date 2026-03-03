@@ -116,7 +116,17 @@ class TestPromptsAPI:
     def test_create_duplicate_prompt(self):
         self.client.post("/api/prompts", json={"system_prompt": "Same"})
         resp = self.client.post("/api/prompts", json={"system_prompt": "Same"})
-        assert resp.status_code == 201  # idempotent
+        assert resp.status_code == 201
+
+    def test_update_and_delete_prompt(self):
+        saved = self.client.post("/api/prompts", json={"name": "Old", "system_prompt": "p"}).json()
+        assert saved["name"] == "Old"
+
+        updated = self.client.put(f"/api/prompts/{saved['id']}", json={"name": "New"}).json()
+        assert updated["name"] == "New"
+
+        delete_resp = self.client.delete(f"/api/prompts/{saved['id']}")
+        assert delete_resp.status_code == 204
 
 
 class TestEvaluationAPI:
@@ -168,3 +178,42 @@ class TestEvaluationAPI:
         assert len(models) == 1
         assert models[0]["model"] == "test/model"
         assert models[0]["filing_count"] == 1
+
+    def test_compare_prompts_endpoint(self):
+        self.test_db.upsert_filing(
+            FilingRecord(
+                ticker="AAPL",
+                accession_no="001",
+                filing_date="2025-05-01",
+                accepted_at="2025-05-01T20:00:00+00:00",
+                earnings_time="POST_MARKET",
+                press_release_text="test",
+                actual_t1d_return=0.05,
+                actual_t7d_return=-0.02,
+            )
+        )
+        p1 = self.test_db.save_prompt("P1")
+        p2 = self.test_db.save_prompt("P2")
+
+        payload = {
+            "prompt_a_id": p1.id,
+            "prompt_b_id": p2.id,
+            "filings": [{"ticker": "AAPL", "accession_no": "001"}],
+            "models": ["test/model"],
+        }
+
+        from unittest.mock import patch
+
+        with patch("app._query_llm") as mock_query:
+            mock_query.return_value = {
+                "parsed": {"t1d_return": 0.05, "t7d_return": -0.02, "reasoning": "ok"},
+                "raw": "{}",
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+            }
+            resp = self.client.post("/api/predictions/compare", json=payload)
+
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["prompt_a_id"] == p1.id
+        assert data["dataset_size"] == 1

@@ -16,13 +16,16 @@
         ? 'predictions'
         : page.url.pathname.startsWith('/evaluation')
           ? 'evaluation'
-          : 'filings',
+          : page.url.pathname.startsWith('/prompts')
+            ? 'prompts'
+            : 'filings',
   );
 
   function handleTabChange(value: string | undefined) {
     if (value === 'filings') goto('/');
     else if (value === 'predictions') goto('/predictions');
     else if (value === 'evaluation') goto('/evaluation');
+    else if (value === 'prompts') goto('/prompts');
   }
 </script>
 
@@ -44,12 +47,13 @@
         <Tabs.Root
           value={activeTab}
           onValueChange={handleTabChange}
-          class="w-full max-w-md"
+          class="w-full max-w-lg"
         >
-          <Tabs.List class="grid w-full grid-cols-3">
+          <Tabs.List class="grid w-full grid-cols-4">
             <Tabs.Trigger value="filings">Filings</Tabs.Trigger>
             <Tabs.Trigger value="predictions">Predictions</Tabs.Trigger>
             <Tabs.Trigger value="evaluation">Evaluation</Tabs.Trigger>
+            <Tabs.Trigger value="prompts">Prompts</Tabs.Trigger>
           </Tabs.List>
         </Tabs.Root>
       </div>

@@ -9,10 +9,13 @@ import type {
   ModelsResponse,
   PromptsResponse,
   CreatePromptRequest,
+  UpdatePromptRequest,
   PromptRecord,
   EvaluationResponse,
   ComparisonDetailsResponse,
   TopMissesResponse,
+  ComparePromptsRequest,
+  ComparisonRunResult,
 } from './types';
 
 const API_BASE = 'http://localhost:8000/api';
@@ -100,6 +103,12 @@ export const api = {
     );
   },
 
+  comparePrompts: (req: ComparePromptsRequest) =>
+    request<ComparisonRunResult>('/predictions/compare', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
   // Models
   listModels: () => request<ModelsResponse>('/models', undefined, true),
 
@@ -111,9 +120,24 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(req),
     }).then((p) => {
-      // Invalidate prompts cache after creating a new one
       cache.delete('/prompts');
       return p;
+    }),
+
+  updatePrompt: (id: string, req: UpdatePromptRequest) =>
+    request<PromptRecord>(`/prompts/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(req),
+    }).then((p) => {
+      cache.delete('/prompts');
+      return p;
+    }),
+
+  deletePrompt: (id: string) =>
+    request<void>(`/prompts/${id}`, {
+      method: 'DELETE',
+    }).then(() => {
+      cache.delete('/prompts');
     }),
 
   // Evaluation

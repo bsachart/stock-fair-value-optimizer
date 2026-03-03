@@ -6,11 +6,14 @@ All SQL lives here. Callers interact only with Pydantic models.
 
 import hashlib
 import sqlite3
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
 from schema import (
+    ComparisonPair,
     ComparisonResult,
+    ComparisonRunResult,
     FilingRecord,
     ModelEvaluation,
     PredictionRecord,
@@ -51,8 +54,10 @@ CREATE TABLE IF NOT EXISTS predictions (
 
 CREATE TABLE IF NOT EXISTS prompts (
     id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
     system_prompt TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    last_modified TEXT NOT NULL
 );
 """
 
@@ -89,19 +94,36 @@ class Database:
 
     def _init_schema(self) -> None:
         self._conn.executescript(_SCHEMA_SQL)
+        self._migrate_schema()
         # Ensure default prompt exists
         self._ensure_default_prompt()
         self._conn.commit()
 
+    def _migrate_schema(self) -> None:
+        columns = [c["name"] for c in self._conn.execute("PRAGMA table_info(prompts)").fetchall()]
+        if "name" not in columns:
+            self._conn.execute(
+                "ALTER TABLE prompts ADD COLUMN name TEXT NOT NULL DEFAULT 'default'"
+            )
+        if "last_modified" not in columns:
+            self._conn.execute(
+                "ALTER TABLE prompts ADD COLUMN last_modified TEXT NOT NULL DEFAULT ''"
+            )
+            self._conn.execute(
+                "UPDATE prompts SET last_modified = created_at WHERE last_modified = ''"
+            )
+
     def _ensure_default_prompt(self) -> None:
-        prompt_id = _prompt_hash(_DEFAULT_PROMPT)
+        prompt_id = "default"
         existing = self._conn.execute(
             "SELECT id FROM prompts WHERE id = ?", (prompt_id,)
         ).fetchone()
         if not existing:
+            now = datetime.now(tz=UTC).isoformat()
             self._conn.execute(
-                "INSERT INTO prompts (id, system_prompt, created_at) VALUES (?, ?, ?)",
-                (prompt_id, _DEFAULT_PROMPT, datetime.now(tz=UTC).isoformat()),
+                "INSERT INTO prompts (id, name, system_prompt, created_at, last_modified) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (prompt_id, "Default Quant", _DEFAULT_PROMPT, now, now),
             )
 
     def close(self) -> None:
@@ -222,16 +244,31 @@ class Database:
 
     # --- Prompts ---
 
-    def save_prompt(self, system_prompt: str) -> PromptRecord:
-        prompt_id = _prompt_hash(system_prompt)
+    def save_prompt(self, system_prompt: str, name: str | None = None) -> PromptRecord:
+        prompt_id = str(uuid.uuid4())
         now = datetime.now(tz=UTC).isoformat()
+        if not name:
+            name = f"Prompt {now[:10]}"
         self._conn.execute(
-            "INSERT OR IGNORE INTO prompts (id, system_prompt, created_at) VALUES (?, ?, ?)",
-            (prompt_id, system_prompt, now),
+            "INSERT INTO prompts (id, name, system_prompt, created_at, last_modified) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (prompt_id, name, system_prompt, now, now),
         )
         self._conn.commit()
         row = self._conn.execute("SELECT * FROM prompts WHERE id = ?", (prompt_id,)).fetchone()
         return PromptRecord(**dict(row))
+
+    def update_prompt(self, prompt_id: str, name: str) -> PromptRecord | None:
+        now = datetime.now(tz=UTC).isoformat()
+        self._conn.execute(
+            "UPDATE prompts SET name = ?, last_modified = ? WHERE id = ?", (name, now, prompt_id)
+        )
+        self._conn.commit()
+        return self.get_prompt(prompt_id)
+
+    def delete_prompt(self, prompt_id: str) -> None:
+        self._conn.execute("DELETE FROM prompts WHERE id = ?", (prompt_id,))
+        self._conn.commit()
 
     def get_prompts(self) -> list[PromptRecord]:
         rows = self._conn.execute("SELECT * FROM prompts ORDER BY created_at DESC").fetchall()
@@ -242,7 +279,7 @@ class Database:
         return PromptRecord(**dict(row)) if row else None
 
     def get_default_prompt_id(self) -> str:
-        return _prompt_hash(_DEFAULT_PROMPT)
+        return "default"
 
     # --- Evaluation ---
 
@@ -400,3 +437,105 @@ class Database:
                 )
             )
         return results
+
+    def compare_prompts(
+        self, prompt_a_id: str, prompt_b_id: str, filings: list[dict], models: list[str]
+    ) -> ComparisonRunResult:
+        """Returns side-by-side comparison of two prompts over the given dataset."""
+        if not models:
+            return ComparisonRunResult(
+                prompt_a_id=prompt_a_id,
+                prompt_b_id=prompt_b_id,
+                dataset_size=0,
+                prompt_a_r2_t1d=None,
+                prompt_b_r2_t1d=None,
+                comparisons=[],
+            )
+
+        placeholders = ",".join("?" * len(models))
+
+        query = f"""
+            SELECT 
+                p_a.ticker, p_a.accession_no, p_a.model,
+                f.actual_t1d_return,
+                p_a.predicted_t1d_return as pred_a,
+                p_b.predicted_t1d_return as pred_b
+            FROM predictions p_a
+            JOIN predictions p_b 
+                ON p_a.ticker = p_b.ticker 
+                AND p_a.accession_no = p_b.accession_no 
+                AND p_a.model = p_b.model
+            JOIN filings f 
+                ON p_a.ticker = f.ticker 
+                AND p_a.accession_no = f.accession_no
+            WHERE p_a.prompt_id = ? 
+              AND p_b.prompt_id = ?
+              AND f.actual_t1d_return IS NOT NULL
+              AND p_a.model IN ({placeholders})
+        """
+        params = [prompt_a_id, prompt_b_id] + list(models)
+        rows = self._conn.execute(query, params).fetchall()
+
+        target_keys = {(f["ticker"], f["accession_no"]) for f in filings}
+
+        pairs = []
+        actuals = []
+        preds_a = []
+        preds_b = []
+
+        for row in rows:
+            ticker = row["ticker"]
+            acc = row["accession_no"]
+            if target_keys and (ticker, acc) not in target_keys:
+                continue
+
+            actual = row["actual_t1d_return"]
+            pred_a = row["pred_a"]
+            pred_b = row["pred_b"]
+
+            error_a = round(abs(pred_a - actual), 6)
+            error_b = round(abs(pred_b - actual), 6)
+
+            winning_id = (
+                prompt_a_id if error_a < error_b else prompt_b_id if error_b < error_a else None
+            )
+
+            pairs.append(
+                ComparisonPair(
+                    ticker=ticker,
+                    accession_no=acc,
+                    model=row["model"],
+                    actual_t1d_return=actual,
+                    prompt_a_pred_t1d=pred_a,
+                    prompt_b_pred_t1d=pred_b,
+                    prompt_a_error=error_a,
+                    prompt_b_error=error_b,
+                    winning_prompt_id=winning_id,
+                )
+            )
+
+            actuals.append(actual)
+            preds_a.append(pred_a)
+            preds_b.append(pred_b)
+
+        def calc_r2(y_true: list[float], y_pred: list[float]) -> float | None:
+            if not y_true:
+                return None
+            mean_y = sum(y_true) / len(y_true)
+            ss_tot = sum((y - mean_y) ** 2 for y in y_true)
+            ss_res = sum((y - y_hat) ** 2 for y, y_hat in zip(y_true, y_pred, strict=True))
+            if ss_tot == 0.0:
+                return 0.0 if ss_res == 0.0 else -1.0
+            return 1 - (ss_res / ss_tot)
+
+        r2_a = calc_r2(actuals, preds_a)
+        r2_b = calc_r2(actuals, preds_b)
+
+        return ComparisonRunResult(
+            prompt_a_id=prompt_a_id,
+            prompt_b_id=prompt_b_id,
+            dataset_size=len(pairs),
+            prompt_a_r2_t1d=round(r2_a, 4) if r2_a is not None else None,
+            prompt_b_r2_t1d=round(r2_b, 4) if r2_b is not None else None,
+            comparisons=pairs,
+        )

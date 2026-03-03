@@ -30,8 +30,11 @@ export interface PredictionRecord {
 
 export interface PromptRecord {
   id: string;
+  name: string;
   system_prompt: string;
+  content_length: number;
   created_at: string;
+  last_modified: string;
 }
 
 export interface PredictionResult {
@@ -108,7 +111,12 @@ export interface PromptsResponse {
 }
 
 export interface CreatePromptRequest {
+  name?: string;
   system_prompt: string;
+}
+
+export interface UpdatePromptRequest {
+  name: string;
 }
 
 export interface EvaluationResponse {
@@ -135,4 +143,32 @@ export interface ComparisonDetailsResponse {
 
 export interface TopMissesResponse {
   comparisons: ComparisonResult[];
+}
+
+export interface ComparePromptsRequest {
+  prompt_a_id: string;
+  prompt_b_id: string;
+  filings: { ticker: string; accession_no: string }[];
+  models: string[];
+}
+
+export interface ComparisonPair {
+  ticker: string;
+  accession_no: string;
+  model: string;
+  actual_t1d_return: number;
+  prompt_a_pred_t1d: number;
+  prompt_b_pred_t1d: number;
+  prompt_a_error: number;
+  prompt_b_error: number;
+  winning_prompt_id: string | null;
+}
+
+export interface ComparisonRunResult {
+  prompt_a_id: string;
+  prompt_b_id: string;
+  dataset_size: number;
+  prompt_a_r2_t1d: number | null;
+  prompt_b_r2_t1d: number | null;
+  comparisons: ComparisonPair[];
 }

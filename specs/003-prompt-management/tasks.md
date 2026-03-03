@@ -17,8 +17,8 @@
 
 **Purpose**: Project initialization and basic structure
 
-- [ ] T001 Update Pydantic data models for Prompts (`PromptRecord`, `ComparisonRunResult`) in `backend/schema.py`
-- [ ] T002 Implement SQLite schema migration (UUIDs, name, content_length) in `backend/db.py`
+- [x] T001 Update Pydantic data models for Prompts (`PromptRecord`, `ComparisonRunResult`) in `backend/schema.py`
+- [x] T002 Implement SQLite schema migration (UUIDs, name, content_length) in `backend/db.py`
 
 ---
 
@@ -28,9 +28,9 @@
 
 **⚠️ CRITICAL**: No user story work can begin until this phase is complete
 
-- [ ] T003 Implement clone-on-edit and explicit naming CRUD logic for Prompts in `backend/db.py`
-- [ ] T004 Implement R² calculation logic in `backend/db.py` or new service module
-- [ ] T005 Test core DB functions with pytest in `backend/tests/test_db.py`
+- [x] T003 Implement clone-on-edit and explicit naming CRUD logic for Prompts in `backend/db.py`
+- [x] T004 Implement R² calculation logic in `backend/db.py` or new service module
+- [x] T005 Test core DB functions with pytest in `backend/tests/test_db.py`
 
 **Checkpoint**: Foundation ready - DB supports UUID prompts and R² queries.
 
@@ -44,10 +44,10 @@
 
 ### Implementation for User Story 1
 
-- [ ] T006 [US1] Implement `/api/prompts` endpoints (GET, POST, PUT, DELETE) in `backend/app.py`
-- [ ] T007 [P] [US1] Add Prompt API methods to frontend in `frontend/src/lib/api.ts`
-- [ ] T008 [US1] Create basic Prompts routing page in `frontend/src/routes/prompts/+page.svelte`
-- [ ] T009 [US1] Implement prompt creation form and listing table in `frontend/src/routes/prompts/+page.svelte`
+- [x] T006 [US1] Implement `/api/prompts` endpoints (GET, POST, PUT, DELETE) in `backend/app.py`
+- [x] T007 [P] [US1] Add Prompt API methods to frontend in `frontend/src/lib/api.ts`
+- [x] T008 [US1] Create basic Prompts routing page in `frontend/src/routes/prompts/+page.svelte`
+- [x] T009 [US1] Implement prompt creation form and listing table in `frontend/src/routes/prompts/+page.svelte`
 
 **Checkpoint**: At this point, the Prompts CRUD interface is functional and testable independently.
 
@@ -61,10 +61,10 @@
 
 ### Implementation for User Story 2
 
-- [ ] T010 [US2] Implement `/api/predictions/compare` endpoint in `backend/app.py`
-- [ ] T011 [P] [US2] Add compare API method to frontend in `frontend/src/lib/api.ts`
-- [ ] T012 [US2] Add dual prompt selector UI in `frontend/src/routes/predictions/+page.svelte`
-- [ ] T013 [US2] Update frontend state to send `prompt_a_id` and `prompt_b_id` via `PredictionRunner` in `frontend/src/lib/components/PredictionRunner.svelte`
+- [x] T010 [US2] Implement `/api/predictions/compare` endpoint in `backend/app.py`
+- [x] T011 [P] [US2] Add compare API method to frontend in `frontend/src/lib/api.ts`
+- [x] T012 [US2] Add dual prompt selector UI in `frontend/src/routes/predictions/+page.svelte`
+- [x] T013 [US2] Update frontend state to send `prompt_a_id` and `prompt_b_id` via `PredictionRunner` in `frontend/src/lib/components/PredictionRunner.svelte`
 
 **Checkpoint**: The frontend can now request side-by-side prompt comparisons and receive the payload.
 
@@ -78,8 +78,8 @@
 
 ### Implementation for User Story 3
 
-- [ ] T014 [US3] Update visual comparison card component in `frontend/src/lib/components/ComparisonCard.svelte`
-- [ ] T015 [US3] Highlight winning prompt per-prediction and display aggregated R² in `frontend/src/lib/components/ComparisonCard.svelte`
+- [x] T014 [US3] Update visual comparison card component in `frontend/src/lib/components/ComparisonCard.svelte`
+- [x] T015 [US3] Highlight winning prompt per-prediction and display aggregated R² in `frontend/src/lib/components/ComparisonCard.svelte`
 
 **Checkpoint**: All user stories should now be independently functional.
 
@@ -89,9 +89,9 @@
 
 **Purpose**: Improvements that affect multiple user stories
 
-- [ ] T016 Write endpoint integration tests for `/api/prompts` and `/api/predictions/compare` in `backend/tests/test_evaluation.py`
-- [ ] T017 Validate `ruff check .` && `ruff format .` compliance across codebase
-- [ ] T018 Test edge case: deleting a prompt that has existing predictions
+- [x] T016 Write endpoint integration tests for `/api/prompts` and `/api/predictions/compare` in `backend/tests/test_evaluation.py`
+- [x] T017 Validate `ruff check .` && `ruff format .` compliance across codebase
+- [x] T018 Test edge case: deleting a prompt that has existing predictions
 
 ---
 

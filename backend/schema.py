@@ -6,7 +6,7 @@ Extends the original schema.py with API-specific types.
 
 from enum import Enum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 
 class EarningsTime(str, Enum):
@@ -50,8 +50,14 @@ class PromptRecord(BaseModel):
     """A saved system prompt configuration."""
 
     id: str
+    name: str
     system_prompt: str
     created_at: str
+    last_modified: str
+
+    @computed_field
+    def content_length(self) -> int:
+        return len(self.system_prompt)
 
 
 # --- API request models ---
@@ -69,7 +75,19 @@ class RunPredictionsRequest(BaseModel):
 
 
 class CreatePromptRequest(BaseModel):
+    name: str | None = None
     system_prompt: str
+
+
+class UpdatePromptRequest(BaseModel):
+    name: str
+
+
+class ComparePromptsRequest(BaseModel):
+    prompt_a_id: str
+    prompt_b_id: str
+    filings: list[dict]
+    models: list[str]
 
 
 # --- API response models ---
@@ -158,3 +176,24 @@ class ComparisonDetailsResponse(BaseModel):
 
 class TopMissesResponse(BaseModel):
     comparisons: list[ComparisonResult]
+
+
+class ComparisonPair(BaseModel):
+    ticker: str
+    accession_no: str
+    model: str
+    actual_t1d_return: float
+    prompt_a_pred_t1d: float
+    prompt_b_pred_t1d: float
+    prompt_a_error: float
+    prompt_b_error: float
+    winning_prompt_id: str | None
+
+
+class ComparisonRunResult(BaseModel):
+    prompt_a_id: str
+    prompt_b_id: str
+    dataset_size: int
+    prompt_a_r2_t1d: float | None
+    prompt_b_r2_t1d: float | None
+    comparisons: list[ComparisonPair]

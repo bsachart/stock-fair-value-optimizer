@@ -6,6 +6,7 @@ Wraps existing Python logic and persists everything to SQLite.
 
 import json
 import os
+import sqlite3
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, time, timedelta
 
@@ -19,7 +20,9 @@ from openai import OpenAI
 from db import Database
 from returns import build_returns, fetch_prices
 from schema import (
+    ComparePromptsRequest,
     ComparisonDetailsResponse,
+    ComparisonRunResult,
     CreatePromptRequest,
     EvaluationResponse,
     FetchRequest,
@@ -37,6 +40,7 @@ from schema import (
     RunPredictionsRequest,
     RunPredictionsResponse,
     TopMissesResponse,
+    UpdatePromptRequest,
 )
 
 # Market midday in UTC (1 PM ET)
@@ -349,6 +353,26 @@ def run_predictions(req: RunPredictionsRequest):
     return RunPredictionsResponse(predictions=results, errors=errors)
 
 
+@app.post("/api/predictions/compare", response_model=ComparisonRunResult)
+def compare_prompts(req: ComparePromptsRequest):
+    p_a = db.get_prompt(req.prompt_a_id)
+    p_b = db.get_prompt(req.prompt_b_id)
+    if not p_a or not p_b:
+        raise HTTPException(status_code=404, detail="One or both prompts not found")
+
+    run_req_a = RunPredictionsRequest(
+        filings=req.filings, models=req.models, prompt_id=req.prompt_a_id
+    )
+    run_predictions(run_req_a)
+
+    run_req_b = RunPredictionsRequest(
+        filings=req.filings, models=req.models, prompt_id=req.prompt_b_id
+    )
+    run_predictions(run_req_b)
+
+    return db.compare_prompts(req.prompt_a_id, req.prompt_b_id, req.filings, req.models)
+
+
 @app.get("/api/predictions", response_model=PredictionsResponse)
 def list_predictions(ticker: str | None = Query(None), model: str | None = Query(None)):
     return PredictionsResponse(predictions=db.get_predictions(ticker, model))
@@ -377,7 +401,26 @@ def list_prompts():
 
 @app.post("/api/prompts", response_model=PromptRecord, status_code=201)
 def create_prompt(req: CreatePromptRequest):
-    return db.save_prompt(req.system_prompt)
+    return db.save_prompt(system_prompt=req.system_prompt, name=req.name)
+
+
+@app.put("/api/prompts/{prompt_id}", response_model=PromptRecord)
+def update_prompt(prompt_id: str, req: UpdatePromptRequest):
+    prompt = db.update_prompt(prompt_id, name=req.name)
+    if not prompt:
+        raise HTTPException(status_code=404, detail="Prompt not found")
+    return prompt
+
+
+@app.delete("/api/prompts/{prompt_id}", status_code=204)
+def delete_prompt(prompt_id: str):
+    try:
+        db.delete_prompt(prompt_id)
+    except sqlite3.IntegrityError as e:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot delete prompt with existing predictions. Remove predictions first.",
+        ) from e
 
 
 @app.get("/api/evaluation", response_model=EvaluationResponse)

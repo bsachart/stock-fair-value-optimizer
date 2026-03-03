@@ -145,10 +145,18 @@ class TestPrompts:
         assert prompt.id is not None
         assert prompt.system_prompt == "Custom prompt text"
 
-    def test_duplicate_prompt_is_idempotent(self):
+    def test_save_prompt_creates_new_uuid(self):
         p1 = self.db.save_prompt("Same prompt")
         p2 = self.db.save_prompt("Same prompt")
-        assert p1.id == p2.id
+        assert p1.id != p2.id
+
+    def test_update_and_delete_prompt(self):
+        saved = self.db.save_prompt("Find me", name="Old Name")
+        updated = self.db.update_prompt(saved.id, name="New Name")
+        assert updated.name == "New Name"
+
+        self.db.delete_prompt(saved.id)
+        assert self.db.get_prompt(saved.id) is None
 
     def test_get_prompt_by_id(self):
         saved = self.db.save_prompt("Find me")
@@ -223,3 +231,60 @@ class TestEvaluation:
 
         results = self.db.get_evaluation()
         assert results == []  # skipped because actual returns are null
+
+    def test_compare_prompts_r2(self):
+        self.db.upsert_filing(_make_filing(ticker="AAPL", actual_t1d_return=0.05))
+        self.db.upsert_filing(
+            _make_filing(ticker="MSFT", accession_no="123", actual_t1d_return=-0.02)
+        )
+        self.db.upsert_filing(
+            _make_filing(ticker="TSLA", accession_no="456", actual_t1d_return=0.10)
+        )
+
+        p_a = self.db.save_prompt("Prompt A")
+        p_b = self.db.save_prompt("Prompt B")
+
+        # Perfect predictions for A
+        self.db.upsert_prediction(
+            _make_prediction(prompt_id=p_a.id, ticker="AAPL", predicted_t1d_return=0.05)
+        )
+        self.db.upsert_prediction(
+            _make_prediction(
+                prompt_id=p_a.id, ticker="MSFT", accession_no="123", predicted_t1d_return=-0.02
+            )
+        )
+        self.db.upsert_prediction(
+            _make_prediction(
+                prompt_id=p_a.id, ticker="TSLA", accession_no="456", predicted_t1d_return=0.10
+            )
+        )
+
+        # Terrible predictions for B
+        self.db.upsert_prediction(
+            _make_prediction(prompt_id=p_b.id, ticker="AAPL", predicted_t1d_return=-0.05)
+        )
+        self.db.upsert_prediction(
+            _make_prediction(
+                prompt_id=p_b.id, ticker="MSFT", accession_no="123", predicted_t1d_return=0.02
+            )
+        )
+        self.db.upsert_prediction(
+            _make_prediction(
+                prompt_id=p_b.id, ticker="TSLA", accession_no="456", predicted_t1d_return=-0.10
+            )
+        )
+
+        filings = [
+            {"ticker": "AAPL", "accession_no": "000032019325000055"},
+            {"ticker": "MSFT", "accession_no": "123"},
+            {"ticker": "TSLA", "accession_no": "456"},
+        ]
+
+        res = self.db.compare_prompts(p_a.id, p_b.id, filings=filings, models=["test-model/v1"])
+
+        assert res.dataset_size == 3
+        assert res.prompt_a_r2_t1d == 1.0  # perfect
+        assert res.prompt_b_r2_t1d < 0.0  # terrible (negative R2)
+        assert len(res.comparisons) == 3
+        # Assert winning prompt logic
+        assert all(c.winning_prompt_id == p_a.id for c in res.comparisons)
