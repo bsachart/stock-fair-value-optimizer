@@ -288,21 +288,23 @@
                 {/if}
               </Button>
             {:else}
-              <Tooltip.Root>
-                <Tooltip.Trigger class="w-full">
-                  {#snippet child({ props })}
-                    <div {...props} class="w-full">
-                      <Button class="w-full pointer-events-none" disabled>
-                        <Play class="mr-2 h-4 w-4" />
-                        Run Predictions
-                      </Button>
-                    </div>
-                  {/snippet}
-                </Tooltip.Trigger>
-                <Tooltip.Content>
-                  <p>{runDisabledReason}</p>
-                </Tooltip.Content>
-              </Tooltip.Root>
+              <Tooltip.Provider>
+                <Tooltip.Root>
+                  <Tooltip.Trigger class="w-full">
+                    {#snippet child({ props })}
+                      <div {...props} class="w-full">
+                        <Button class="w-full pointer-events-none" disabled>
+                          <Play class="mr-2 h-4 w-4" />
+                          Run Predictions
+                        </Button>
+                      </div>
+                    {/snippet}
+                  </Tooltip.Trigger>
+                  <Tooltip.Content>
+                    <p>{runDisabledReason}</p>
+                  </Tooltip.Content>
+                </Tooltip.Root>
+              </Tooltip.Provider>
             {/if}
           {/if}
         </CardContent>
