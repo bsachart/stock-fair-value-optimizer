@@ -441,13 +441,19 @@ def delete_prompt(prompt_id: str):
 
 
 @app.get("/api/evaluation", response_model=EvaluationResponse)
-def get_evaluation(ticker: str | None = Query(None)):
-    return EvaluationResponse(models=db.get_evaluation(ticker))
+def get_evaluation(ticker: str | None = Query(None), prompt_id: str | None = Query(None)):
+    return EvaluationResponse(models=db.get_evaluation(ticker, prompt_id))
 
 
 @app.get("/api/evaluation/details", response_model=ComparisonDetailsResponse)
-def get_evaluation_details(ticker: str | None = Query(None), model: str | None = Query(None)):
-    return ComparisonDetailsResponse(comparisons=db.get_comparison_details(ticker, model))
+def get_evaluation_details(
+    ticker: str | None = Query(None),
+    model: str | None = Query(None),
+    prompt_id: str | None = Query(None),
+):
+    return ComparisonDetailsResponse(
+        comparisons=db.get_comparison_details(ticker, model, prompt_id)
+    )
 
 
 @app.get("/api/evaluation/top-misses", response_model=TopMissesResponse)

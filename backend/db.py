@@ -355,7 +355,9 @@ class Database:
 
     # --- Evaluation ---
 
-    def get_evaluation(self, ticker: str | None = None) -> list[ModelEvaluation]:
+    def get_evaluation(
+        self, ticker: str | None = None, prompt_id: str | None = None
+    ) -> list[ModelEvaluation]:
         """Computes MAE and directional accuracy per model.
 
         Joins predictions with filings to compare predicted vs. actual returns.
@@ -383,6 +385,9 @@ class Database:
         if ticker:
             query += " AND p.ticker = ?"
             params.append(ticker)
+        if prompt_id:
+            query += " AND p.prompt_id = ?"
+            params.append(prompt_id)
         query += " GROUP BY p.model ORDER BY mae_t1d ASC"
 
         rows = self._conn.execute(query, params).fetchall()
@@ -399,7 +404,10 @@ class Database:
         ]
 
     def get_comparison_details(
-        self, ticker: str | None = None, model: str | None = None
+        self,
+        ticker: str | None = None,
+        model: str | None = None,
+        prompt_id: str | None = None,
     ) -> list[ComparisonResult]:
         """Returns individual prediction-vs-actual comparisons.
 
@@ -411,6 +419,7 @@ class Database:
                 p.ticker,
                 p.accession_no,
                 p.model,
+                p.prompt_id,
                 f.filing_date,
                 p.predicted_t1d_return,
                 p.predicted_t7d_return,
@@ -428,6 +437,9 @@ class Database:
         if model:
             query += " AND p.model = ?"
             params.append(model)
+        if prompt_id:
+            query += " AND p.prompt_id = ?"
+            params.append(prompt_id)
         query += " ORDER BY f.filing_date DESC, p.model"
 
         rows = self._conn.execute(query, params).fetchall()
@@ -444,6 +456,7 @@ class Database:
                     ticker=r["ticker"],
                     accession_no=r["accession_no"],
                     model=r["model"],
+                    prompt_id=r["prompt_id"],
                     filing_date=r["filing_date"],
                     predicted_t1d_return=pred_t1d,
                     predicted_t7d_return=pred_t7d,

@@ -164,6 +164,7 @@ class ComparisonResult(BaseModel):
     ticker: str
     accession_no: str
     model: str
+    prompt_id: str | None = None
     filing_date: str
     predicted_t1d_return: float
     predicted_t7d_return: float

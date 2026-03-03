@@ -158,15 +158,25 @@ export const api = {
     }),
 
   // Evaluation
-  getEvaluation: (ticker?: string) =>
-    request<EvaluationResponse>(
-      `/evaluation${ticker ? `?ticker=${ticker}` : ''}`,
-    ),
+  getEvaluation: (ticker?: string, promptId?: string) => {
+    const params = new URLSearchParams();
+    if (ticker) params.append('ticker', ticker);
+    if (promptId) params.append('prompt_id', promptId);
+    const query = params.toString();
+    return request<EvaluationResponse>(
+      `/evaluation${query ? `?${query}` : ''}`,
+    );
+  },
 
-  getEvaluationDetails: (ticker?: string, model?: string) => {
+  getEvaluationDetails: (
+    ticker?: string,
+    model?: string,
+    promptId?: string,
+  ) => {
     const params = new URLSearchParams();
     if (ticker) params.append('ticker', ticker);
     if (model) params.append('model', model);
+    if (promptId) params.append('prompt_id', promptId);
     const query = params.toString();
     return request<ComparisonDetailsResponse>(
       `/evaluation/details${query ? `?${query}` : ''}`,

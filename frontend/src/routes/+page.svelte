@@ -28,6 +28,16 @@
   let selectedFiling = $state<FilingRecord | null>(null);
   let isDialogOpen = $state(false);
 
+  let searchQuery = $state('');
+
+  const filteredFilings = $derived(
+    searchQuery
+      ? filings.filter((f) =>
+          f.ticker.toLowerCase().includes(searchQuery.toLowerCase()),
+        )
+      : filings,
+  );
+
   async function loadFilings() {
     loading = true;
     try {
@@ -120,6 +130,13 @@
   <Card>
     <CardHeader>
       <CardTitle>Stored Filings</CardTitle>
+      <div class="pt-4">
+        <Input
+          placeholder="Search by Ticker..."
+          bind:value={searchQuery}
+          class="max-w-sm"
+        />
+      </div>
     </CardHeader>
     <CardContent>
       {#if loading}
@@ -130,7 +147,7 @@
           <Skeleton class="h-10 w-3/4" />
         </div>
       {:else}
-        <FilingsTable {filings} onRowClick={handleRowClick} />
+        <FilingsTable filings={filteredFilings} onRowClick={handleRowClick} />
       {/if}
     </CardContent>
   </Card>

@@ -221,3 +221,84 @@ class TestEvaluationAPI:
         data = resp.json()
         assert data["prompt_a_id"] == p1.id
         assert data["dataset_size"] == 1
+
+    def test_evaluation_with_prompt_filter(self):
+        self.test_db.upsert_filing(
+            FilingRecord(
+                ticker="AAPL",
+                accession_no="001",
+                filing_date="2025-05-01",
+                accepted_at="2025-05-01T20:00:00+00:00",
+                earnings_time="POST_MARKET",
+                press_release_text="test",
+                actual_t1d_return=0.05,
+                actual_t7d_return=-0.02,
+            )
+        )
+        prompt1 = self.test_db.save_prompt("test prompt 1")
+        prompt2 = self.test_db.save_prompt("test prompt 2")
+
+        # Prediction for Prompt 1 (Good accuracy)
+        self.test_db.upsert_prediction(
+            PredictionRecord(
+                ticker="AAPL",
+                accession_no="001",
+                model="test/model",
+                prompt_id=prompt1.id,
+                predicted_t1d_return=0.03,
+                predicted_t7d_return=0.01,
+                reasoning="test",
+                raw_response="{}",
+                prompt_tokens=10,
+                completion_tokens=5,
+                queried_at="2026-03-02T00:00:00+00:00",
+            )
+        )
+
+        # Prediction for Prompt 2 (Bad accuracy)
+        self.test_db.upsert_prediction(
+            PredictionRecord(
+                ticker="AAPL",
+                accession_no="001",
+                model="test/model",
+                prompt_id=prompt2.id,
+                predicted_t1d_return=-0.50,  # Inverted direction
+                predicted_t7d_return=-0.50,
+                reasoning="test",
+                raw_response="{}",
+                prompt_tokens=10,
+                completion_tokens=5,
+                queried_at="2026-03-02T00:01:00+00:00",
+            )
+        )
+
+        # 1. Unfiltered returns aggregated (or specifically, 2 predictions in the detail)
+        # Assuming db.get_evaluation averages across all.
+        resp_all = self.client.get("/api/evaluation").json()["models"]
+        assert len(resp_all) == 1
+        assert resp_all[0]["filing_count"] == 2
+
+        # 2. Filtered by Prompt 1
+        resp_p1 = self.client.get(f"/api/evaluation?prompt_id={prompt1.id}")
+        data_p1 = resp_p1.json()["models"]
+        assert len(data_p1) == 1
+        assert data_p1[0]["directional_accuracy_t1d"] == 1.0  # 0.03 and 0.05 have same sign
+
+        # 3. Filtered by Prompt 2
+        resp_p2 = self.client.get(f"/api/evaluation?prompt_id={prompt2.id}")
+        data_p2 = resp_p2.json()["models"]
+        assert len(data_p2) == 1
+        assert data_p2[0]["directional_accuracy_t1d"] == 0.0  # -0.50 and 0.05 have diff signs
+
+        # 4. Details filtering
+        detail_p1 = self.client.get(f"/api/evaluation/details?prompt_id={prompt1.id}").json()[
+            "comparisons"
+        ]
+        assert len(detail_p1) == 1
+        assert detail_p1[0]["prompt_id"] == prompt1.id
+
+        detail_p2 = self.client.get(f"/api/evaluation/details?prompt_id={prompt2.id}").json()[
+            "comparisons"
+        ]
+        assert len(detail_p2) == 1
+        assert detail_p2[0]["prompt_id"] == prompt2.id

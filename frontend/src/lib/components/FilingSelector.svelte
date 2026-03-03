@@ -18,14 +18,32 @@
       selectedKeys = selectedKeys.filter((k) => k !== key);
     }
   }
+
+  let searchQuery = $state('');
+
+  const filteredFilings = $derived(
+    searchQuery
+      ? filings.filter((f) =>
+          f.ticker.toLowerCase().includes(searchQuery.toLowerCase()),
+        )
+      : filings,
+  );
 </script>
 
 <div class="space-y-2">
-  <Label>Filings ({selectedKeys.length} selected)</Label>
+  <div class="flex items-center justify-between">
+    <Label>Filings ({selectedKeys.length} selected)</Label>
+  </div>
+  <input
+    type="text"
+    placeholder="Search Tick..."
+    bind:value={searchQuery}
+    class="w-full text-xs px-2 py-1 bg-transparent border rounded-md focus:outline-none focus:ring-1 focus:ring-primary mb-1"
+  />
   <div
     class="grid grid-cols-1 gap-2 max-h-64 overflow-y-auto border rounded-md p-2 bg-muted/20"
   >
-    {#each filings as filing}
+    {#each filteredFilings as filing}
       {@const key = `${filing.ticker}:${filing.accession_no}`}
       <div class="flex items-center space-x-2">
         <Checkbox

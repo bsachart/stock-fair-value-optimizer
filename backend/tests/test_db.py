@@ -101,7 +101,8 @@ class TestPredictions:
         self.db.close()
 
     def test_upsert_and_get_prediction(self):
-        prompt = self.db.save_prompt("test prompt")
+        prompts = self.db.get_prompts()
+        prompt = next(p for p in prompts if p.system_prompt == "test prompt")
         pred = _make_prediction(prompt_id=prompt.id)
         self.db.upsert_prediction(pred)
 
@@ -110,7 +111,8 @@ class TestPredictions:
         assert result.predicted_t1d_return == 0.03
 
     def test_get_predictions_filter_by_ticker(self):
-        prompt = self.db.save_prompt("test prompt")
+        prompts = self.db.get_prompts()
+        prompt = next(p for p in prompts if p.system_prompt == "test prompt")
         self.db.upsert_filing(_make_filing(ticker="MSFT", accession_no="222"))
         self.db.upsert_prediction(_make_prediction(prompt_id=prompt.id))
         self.db.upsert_prediction(
@@ -121,7 +123,8 @@ class TestPredictions:
         assert len(results) == 1
 
     def test_prediction_cache_hit(self):
-        prompt = self.db.save_prompt("test prompt")
+        prompts = self.db.get_prompts()
+        prompt = next(p for p in prompts if p.system_prompt == "test prompt")
         pred = _make_prediction(prompt_id=prompt.id)
         self.db.upsert_prediction(pred)
 
@@ -145,10 +148,13 @@ class TestPrompts:
         assert prompt.id is not None
         assert prompt.system_prompt == "Custom prompt text"
 
-    def test_save_prompt_creates_new_uuid(self):
+    def test_save_prompt_creates_new_uuid_or_raises(self):
         p1 = self.db.save_prompt("Same prompt")
-        p2 = self.db.save_prompt("Same prompt")
-        assert p1.id != p2.id
+        try:
+            self.db.save_prompt("Same prompt")
+            raise AssertionError("Should raise ValueError for dup")
+        except ValueError as e:
+            assert str(e) == p1.id
 
     def test_update_and_delete_prompt(self):
         saved = self.db.save_prompt("Find me", name="Old Name")

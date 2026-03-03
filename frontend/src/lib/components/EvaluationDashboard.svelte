@@ -22,6 +22,7 @@
     Activity,
     ArrowUpDown,
   } from 'lucide-svelte';
+  import { Input } from '$lib/components/ui/input';
   import { cn } from '$lib/utils';
   import ReturnCell from './ReturnCell.svelte';
   import TickerPerformanceTimeline from './TickerPerformanceTimeline.svelte';
@@ -29,7 +30,9 @@
 
   let metrics = $state<EvaluationMetric[]>([]);
   let filings = $state<string[]>([]);
+  let prompts = $state<{ id: string; name: string }[]>([]);
   let selectedTicker = $state('ALL');
+  let selectedPromptId = $state('ALL');
   let loading = $state(false);
 
   /** Comparison details for timeline chart (loaded when ticker is selected) */
@@ -59,22 +62,29 @@
     }
   }
 
+  let searchQuery = $state('');
+
   const sortedMetrics = $derived(
-    [...metrics].sort((a, b) => {
-      const aVal = a[sortKey];
-      const bVal = b[sortKey];
-      if (aVal === null || aVal === undefined) return 1;
-      if (bVal === null || bVal === undefined) return -1;
-      const cmp = aVal < bVal ? -1 : aVal > bVal ? 1 : 0;
-      return sortDir === 'asc' ? cmp : -cmp;
-    }),
+    [...metrics]
+      .filter((m) => m.model.toLowerCase().includes(searchQuery.toLowerCase()))
+      .sort((a, b) => {
+        const aVal = a[sortKey];
+        const bVal = b[sortKey];
+        if (aVal === null || aVal === undefined) return 1;
+        if (bVal === null || bVal === undefined) return -1;
+        const cmp = aVal < bVal ? -1 : aVal > bVal ? 1 : 0;
+        return sortDir === 'asc' ? cmp : -cmp;
+      }),
   );
 
   async function loadData() {
     loading = true;
     try {
       const tickerParam = selectedTicker === 'ALL' ? undefined : selectedTicker;
-      const resp = await api.getEvaluation(tickerParam);
+      const promptParam =
+        selectedPromptId === 'ALL' ? undefined : selectedPromptId;
+
+      const resp = await api.getEvaluation(tickerParam, promptParam);
       metrics = resp.models;
 
       if (filings.length === 0) {
@@ -84,9 +94,18 @@
         ).sort();
       }
 
+      if (prompts.length === 0) {
+        const pResp = await api.listPrompts();
+        prompts = pResp.prompts;
+      }
+
       // Load comparison details when a specific ticker is selected
       if (selectedTicker !== 'ALL') {
-        const detailsResp = await api.getEvaluationDetails(selectedTicker);
+        const detailsResp = await api.getEvaluationDetails(
+          selectedTicker,
+          undefined,
+          promptParam,
+        );
         comparisons = detailsResp.comparisons;
       } else {
         comparisons = [];
@@ -127,7 +146,7 @@
   });
 
   $effect(() => {
-    if (selectedTicker) loadData();
+    if (selectedTicker || selectedPromptId) loadData();
   });
 
   const bestModel = $derived(
@@ -182,19 +201,38 @@
           : `Model performance filtered for ${selectedTicker} filings.`}
       </p>
     </div>
-    <div class="flex items-center gap-4">
-      <Label for="ticker-filter">Filter by Ticker</Label>
-      <Select.Root type="single" bind:value={selectedTicker}>
-        <Select.Trigger class="w-[180px]">
-          {selectedTicker === 'ALL' ? 'All Tickers' : selectedTicker}
-        </Select.Trigger>
-        <Select.Content>
-          <Select.Item value="ALL">All Tickers</Select.Item>
-          {#each filings as ticker}
-            <Select.Item value={ticker}>{ticker}</Select.Item>
-          {/each}
-        </Select.Content>
-      </Select.Root>
+    <div class="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+      <div class="flex items-center gap-2">
+        <Label for="prompt-filter">Prompt</Label>
+        <Select.Root type="single" bind:value={selectedPromptId}>
+          <Select.Trigger class="w-[180px]">
+            {selectedPromptId === 'ALL'
+              ? 'All Prompts'
+              : prompts.find((p) => p.id === selectedPromptId)?.name ||
+                selectedPromptId}
+          </Select.Trigger>
+          <Select.Content>
+            <Select.Item value="ALL">All Prompts</Select.Item>
+            {#each prompts as prompt}
+              <Select.Item value={prompt.id}>{prompt.name}</Select.Item>
+            {/each}
+          </Select.Content>
+        </Select.Root>
+      </div>
+      <div class="flex items-center gap-2">
+        <Label for="ticker-filter">Ticker</Label>
+        <Select.Root type="single" bind:value={selectedTicker}>
+          <Select.Trigger class="w-[180px]">
+            {selectedTicker === 'ALL' ? 'All Tickers' : selectedTicker}
+          </Select.Trigger>
+          <Select.Content>
+            <Select.Item value="ALL">All Tickers</Select.Item>
+            {#each filings as ticker}
+              <Select.Item value={ticker}>{ticker}</Select.Item>
+            {/each}
+          </Select.Content>
+        </Select.Root>
+      </div>
     </div>
   </div>
 
@@ -289,10 +327,24 @@
     <!-- Model Leaderboard Table -->
     <Card>
       <CardHeader>
-        <CardTitle>Model Rankings</CardTitle>
-        <CardDescription
-          >Click a model's MAE to see its top misses.</CardDescription
+        <div
+          class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4"
         >
+          <div class="space-y-1">
+            <CardTitle>Model Rankings</CardTitle>
+            <CardDescription
+              >Click a model's MAE to see its top misses.</CardDescription
+            >
+          </div>
+          <div class="w-full sm:w-auto">
+            <Input
+              type="text"
+              placeholder="Search Models..."
+              bind:value={searchQuery}
+              class="max-w-[200px]"
+            />
+          </div>
+        </div>
       </CardHeader>
       <CardContent class="p-0">
         <Table.Root>
