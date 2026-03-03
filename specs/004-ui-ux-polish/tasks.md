@@ -19,9 +19,9 @@
 
 **Purpose**: Install missing Shadcn primitives and prepare shared UI utilities
 
-- [ ] T001 Add Shadcn Skeleton component via `npx sv add skeleton` (or manual creation) in `frontend/src/lib/components/ui/skeleton/`
-- [ ] T002 [P] Add Shadcn Sheet component via `npx sv add sheet` (or manual creation) in `frontend/src/lib/components/ui/sheet/`
-- [ ] T003 [P] Add Shadcn Tooltip component via `npx sv add tooltip` (or manual creation) in `frontend/src/lib/components/ui/tooltip/`
+- [x] T001 Add Shadcn Skeleton component via `npx sv add skeleton` (or manual creation) in `frontend/src/lib/components/ui/skeleton/`
+- [x] T002 [P] Add Shadcn Sheet component via `npx sv add sheet` (or manual creation) in `frontend/src/lib/components/ui/sheet/`
+- [x] T003 [P] Add Shadcn Tooltip component via `npx sv add tooltip` (or manual creation) in `frontend/src/lib/components/ui/tooltip/`
 
 ---
 
@@ -31,9 +31,9 @@
 
 **⚠️ CRITICAL**: No user story work should begin until this phase is complete
 
-- [ ] T004 Create a reusable `PageHeader` component accepting `title`, `description` props in `frontend/src/lib/components/PageHeader.svelte`. All page routes will use this for consistency.
-- [ ] T005 [P] Create a reusable `EmptyState` component accepting `icon`, `title`, `description` props in `frontend/src/lib/components/EmptyState.svelte`. All empty list/table states will use this.
-- [ ] T006 [P] Create a reusable `TruncatedText` component in `frontend/src/lib/components/TruncatedText.svelte` that truncates long text and expands via Shadcn Popover or Dialog on click (FR-006).
+- [x] T004 Create a reusable `PageHeader` component accepting `title`, `description` props in `frontend/src/lib/components/PageHeader.svelte`. All page routes will use this for consistency.
+- [x] T005 [P] Create a reusable `EmptyState` component accepting `icon`, `title`, `description` props in `frontend/src/lib/components/EmptyState.svelte`. All empty list/table states will use this.
+- [x] T006 [P] Create a reusable `TruncatedText` component in `frontend/src/lib/components/TruncatedText.svelte` that truncates long text and expands via Shadcn Popover or Dialog on click (FR-006).
 
 **Checkpoint**: Foundation ready — shared primitives and helper components are available for all pages.
 
@@ -47,12 +47,12 @@
 
 ### Implementation for User Story 1
 
-- [ ] T007 [US1] Redesign global layout in `frontend/src/routes/+layout.svelte`. Replace the current Tabs-based header navigation with a fixed sidebar navigation for desktop (using Shadcn primitives) and a Sheet-based hamburger menu for mobile. Include the app title, navigation links (Filings, Predictions, Evaluation, Prompts), and a dark mode toggle slot.
-- [ ] T008 [US1] Update `frontend/src/routes/+page.svelte` (Filings page) to use the new `PageHeader` component and ensure layout consistency with the new shell.
-- [ ] T009 [P] [US1] Update `frontend/src/routes/evaluation/+page.svelte` to use the new `PageHeader` component.
-- [ ] T010 [P] [US1] Update `frontend/src/routes/predictions/+page.svelte` to use the new `PageHeader` component.
-- [ ] T011 [P] [US1] Update `frontend/src/routes/prompts/+page.svelte` to use the new `PageHeader` component.
-- [ ] T012 [US1] Run `npm --prefix frontend run check` and verify zero type errors across all updated route files.
+- [x] T007 [US1] Redesign global layout in `frontend/src/routes/+layout.svelte`. Replace the current Tabs-based header navigation with a fixed sidebar navigation for desktop (using Shadcn primitives) and a Sheet-based hamburger menu for mobile. Include the app title, navigation links (Filings, Predictions, Evaluation, Prompts), and a dark mode toggle slot.
+- [x] T008 [US1] Update `frontend/src/routes/+page.svelte` (Filings page) to use the new `PageHeader` component and ensure layout consistency with the new shell.
+- [x] T009 [P] [US1] Update `frontend/src/routes/evaluation/+page.svelte` to use the new `PageHeader` component.
+- [x] T010 [P] [US1] Update `frontend/src/routes/predictions/+page.svelte` to use the new `PageHeader` component.
+- [x] T011 [P] [US1] Update `frontend/src/routes/prompts/+page.svelte` to use the new `PageHeader` component.
+- [x] T012 [US1] Run `npm --prefix frontend run check` and verify zero type errors across all updated route files.
 
 **Checkpoint**: At this point, the entire application has a cohesive, polished, responsive navigation layout.
 
@@ -66,9 +66,9 @@
 
 ### Implementation for User Story 2
 
-- [ ] T013 [US2] Add Skeleton loading states to `frontend/src/lib/components/PredictionRunner.svelte` during the initial `loadInitialData()` call and configuration area.
-- [ ] T014 [US2] Improve form validation in `PredictionRunner.svelte`: show disabled "Run" button with a tooltip explanation when no models or filings are selected, and visually indicate required selections.
-- [ ] T015 [US2] Polish the results area in `PredictionRunner.svelte`: add a smooth transition when results appear, and ensure the compare-mode results (`ComparisonCard`) have consistent visual density with the single-mode results.
+- [x] T013 [US2] Add Skeleton loading states to `frontend/src/lib/components/PredictionRunner.svelte` during the initial `loadInitialData()` call and configuration area.
+- [x] T014 [US2] Improve form validation in `PredictionRunner.svelte`: show disabled "Run" button with a tooltip explanation when no models or filings are selected, and visually indicate required selections.
+- [x] T015 [US2] Polish the results area in `PredictionRunner.svelte`: add a smooth transition when results appear, and ensure the compare-mode results (`ComparisonCard`) have consistent visual density with the single-mode results.
 
 **Checkpoint**: The prediction flow provides clear feedback at every stage — loading, validating, executing, and displaying results.
 
@@ -82,10 +82,10 @@
 
 ### Implementation for User Story 3
 
-- [ ] T016 [US3] Add client-side pagination to `frontend/src/lib/components/FilingsTable.svelte` using `@tanstack/svelte-table` `getPaginationRowModel`. Display page controls (Prev/Next, page number, rows-per-page selector) below the table.
-- [ ] T017 [US3] Add client-side sorting and pagination to the Model Rankings table inside `frontend/src/lib/components/EvaluationDashboard.svelte`. Enable clickable column headers with sort indicators and pagination below.
-- [ ] T018 [US3] Update the prompts list in `frontend/src/routes/prompts/+page.svelte` to use the `TruncatedText` component (from T006) for `system_prompt` display, truncating prompts over 200 characters and showing full text on expand.
-- [ ] T019 [P] [US3] Add row count summary text (e.g., "Showing 1-25 of 142 filings") to `FilingsTable.svelte` and `EvaluationDashboard.svelte`.
+- [x] T016 [US3] Add client-side pagination to `frontend/src/lib/components/FilingsTable.svelte` using `@tanstack/svelte-table` `getPaginationRowModel`. Display page controls (Prev/Next, page number, rows-per-page selector) below the table.
+- [x] T017 [US3] Add client-side sorting and pagination to the Model Rankings table inside `frontend/src/lib/components/EvaluationDashboard.svelte`. Enable clickable column headers with sort indicators and pagination below.
+- [x] T018 [US3] Update the prompts list in `frontend/src/routes/prompts/+page.svelte` to use the `TruncatedText` component (from T006) for `system_prompt` display, truncating prompts over 200 characters and showing full text on expand.
+- [x] T019 [P] [US3] Add row count summary text (e.g., "Showing 1-25 of 142 filings") to `FilingsTable.svelte` and `EvaluationDashboard.svelte`.
 
 **Checkpoint**: All major list views are sortable, paginated, and handle long text gracefully.
 
@@ -95,9 +95,9 @@
 
 **Purpose**: Final cleanup and quality validation
 
-- [ ] T020 Run `npm --prefix frontend run check` and fix any remaining Svelte/TypeScript diagnostics across all modified files.
-- [ ] T021 [P] Run `ruff check backend/ && ruff format backend/` to ensure backend compliance is maintained.
-- [ ] T022 Verify responsive behavior on 375px viewport across all pages (Filings, Predictions, Evaluation, Prompts).
+- [x] T020 Run `npm --prefix frontend run check` and fix any remaining Svelte/TypeScript diagnostics across all modified files.
+- [x] T021 [P] Run `ruff check backend/ && ruff format backend/` to ensure backend compliance is maintained.
+- [x] T022 Verify responsive behavior on 375px viewport across all pages (Filings, Predictions, Evaluation, Prompts).
 
 ---
 
