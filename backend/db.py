@@ -6,6 +6,7 @@ All SQL lives here. Callers interact only with Pydantic models.
 
 import hashlib
 import sqlite3
+import threading
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -86,11 +87,25 @@ class Database:
     """
 
     def __init__(self, db_path: str | Path = _DEFAULT_DB_PATH) -> None:
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA foreign_keys=ON")
+        self.db_path = str(db_path)
+        # For tests, we must share the same in-memory DB across threads per Database instance
+        if self.db_path == ":memory:":
+            self.db_path = f"file:memdb_{id(self)}?mode=memory&cache=shared"
+
+        self._local = threading.local()
         self._init_schema()
+
+    @property
+    def _conn(self) -> sqlite3.Connection:
+        if not hasattr(self._local, "conn"):
+            is_uri = self.db_path.startswith("file:")
+            conn = sqlite3.connect(self.db_path, check_same_thread=False, uri=is_uri)
+            conn.row_factory = sqlite3.Row
+            if not is_uri:
+                conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            self._local.conn = conn
+        return self._local.conn
 
     def _init_schema(self) -> None:
         self._conn.executescript(_SCHEMA_SQL)
