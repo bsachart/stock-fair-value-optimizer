@@ -97,6 +97,15 @@
             >
             <span class="text-muted-foreground/30">•</span>
             <span>{p.content_length} chars</span>
+            {#if p.prediction_count > 0}
+              <span class="text-muted-foreground/30">•</span>
+              <span
+                class="text-xs text-muted-foreground bg-secondary/70 px-2 rounded-full py-0.5"
+                title="{p.model_count} models, {p.filing_count} filings"
+              >
+                {p.prediction_count} predictions
+              </span>
+            {/if}
           </div>
         </div>
         <div

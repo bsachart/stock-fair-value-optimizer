@@ -35,6 +35,9 @@ export interface PromptRecord {
   content_length: number;
   created_at: string;
   last_modified: string;
+  model_count: number;
+  filing_count: number;
+  prediction_count: number;
 }
 
 export interface PredictionResult {

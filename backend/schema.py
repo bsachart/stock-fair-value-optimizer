@@ -55,6 +55,10 @@ class PromptRecord(BaseModel):
     created_at: str
     last_modified: str
 
+    model_count: int = 0
+    filing_count: int = 0
+    prediction_count: int = 0
+
     @computed_field
     def content_length(self) -> int:
         return len(self.system_prompt)

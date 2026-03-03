@@ -58,8 +58,12 @@ CREATE TABLE IF NOT EXISTS prompts (
     name TEXT NOT NULL,
     system_prompt TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    last_modified TEXT NOT NULL
+    last_modified TEXT NOT NULL,
+    content_hash TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_predictions_prompt_id ON predictions(prompt_id);
+CREATE INDEX IF NOT EXISTS idx_prompts_content_hash ON prompts(content_hash);
 """
 
 _DEFAULT_PROMPT = (
@@ -74,8 +78,8 @@ _DEFAULT_PROMPT = (
 
 
 def _prompt_hash(text: str) -> str:
-    """Deterministic short hash for prompt content."""
-    return hashlib.sha256(text.encode()).hexdigest()[:12]
+    """Deterministic full SHA-256 hash for exact collision resistance checking."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 class Database:
@@ -127,6 +131,16 @@ class Database:
             self._conn.execute(
                 "UPDATE prompts SET last_modified = created_at WHERE last_modified = ''"
             )
+        if "content_hash" not in columns:
+            self._conn.execute(
+                "ALTER TABLE prompts ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''"
+            )
+            rows = self._conn.execute("SELECT id, system_prompt FROM prompts").fetchall()
+            for r in rows:
+                self._conn.execute(
+                    "UPDATE prompts SET content_hash = ? WHERE id = ?",
+                    (_prompt_hash(r["system_prompt"].strip()), r["id"]),
+                )
 
     def _ensure_default_prompt(self) -> None:
         prompt_id = "default"
@@ -135,10 +149,12 @@ class Database:
         ).fetchone()
         if not existing:
             now = datetime.now(tz=UTC).isoformat()
+            hsh = _prompt_hash(_DEFAULT_PROMPT.strip())
             self._conn.execute(
-                "INSERT INTO prompts (id, name, system_prompt, created_at, last_modified) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (prompt_id, "Default Quant", _DEFAULT_PROMPT, now, now),
+                "INSERT INTO prompts "
+                "(id, name, system_prompt, created_at, last_modified, content_hash) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (prompt_id, "Default Quant", _DEFAULT_PROMPT, now, now, hsh),
             )
 
     def close(self) -> None:
@@ -262,8 +278,10 @@ class Database:
     def check_duplicate_prompt(self, system_prompt: str) -> str | None:
         """Check if a prompt with the exact content already exists."""
         system_prompt = system_prompt.strip()
+        hsh = _prompt_hash(system_prompt)
         row = self._conn.execute(
-            "SELECT id FROM prompts WHERE system_prompt = ?", (system_prompt,)
+            "SELECT id FROM prompts WHERE content_hash = ? AND system_prompt = ?",
+            (hsh, system_prompt),
         ).fetchone()
         return row["id"] if row else None
 
@@ -275,12 +293,14 @@ class Database:
 
         prompt_id = str(uuid.uuid4())
         now = datetime.now(tz=UTC).isoformat()
+        hsh = _prompt_hash(system_prompt)
         if not name:
             name = f"Prompt {now[:10]}"
         self._conn.execute(
-            "INSERT INTO prompts (id, name, system_prompt, created_at, last_modified) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (prompt_id, name, system_prompt, now, now),
+            "INSERT INTO prompts "
+            "(id, name, system_prompt, created_at, last_modified, content_hash) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (prompt_id, name, system_prompt, now, now, hsh),
         )
         self._conn.commit()
         row = self._conn.execute("SELECT * FROM prompts WHERE id = ?", (prompt_id,)).fetchone()
@@ -299,11 +319,33 @@ class Database:
         self._conn.commit()
 
     def get_prompts(self) -> list[PromptRecord]:
-        rows = self._conn.execute("SELECT * FROM prompts ORDER BY created_at DESC").fetchall()
+        query = """
+            SELECT 
+                p.*,
+                COUNT(DISTINCT pr.model) as model_count,
+                COUNT(DISTINCT pr.ticker || pr.accession_no) as filing_count,
+                COUNT(pr.prompt_id) as prediction_count
+            FROM prompts p
+            LEFT JOIN predictions pr ON p.id = pr.prompt_id
+            GROUP BY p.id
+            ORDER BY p.created_at DESC
+        """
+        rows = self._conn.execute(query).fetchall()
         return [PromptRecord(**dict(r)) for r in rows]
 
     def get_prompt(self, prompt_id: str) -> PromptRecord | None:
-        row = self._conn.execute("SELECT * FROM prompts WHERE id = ?", (prompt_id,)).fetchone()
+        query = """
+            SELECT 
+                p.*,
+                COUNT(DISTINCT pr.model) as model_count,
+                COUNT(DISTINCT pr.ticker || pr.accession_no) as filing_count,
+                COUNT(pr.prompt_id) as prediction_count
+            FROM prompts p
+            LEFT JOIN predictions pr ON p.id = pr.prompt_id
+            WHERE p.id = ?
+            GROUP BY p.id
+        """
+        row = self._conn.execute(query, (prompt_id,)).fetchone()
         return PromptRecord(**dict(row)) if row else None
 
     def get_default_prompt_id(self) -> str:
