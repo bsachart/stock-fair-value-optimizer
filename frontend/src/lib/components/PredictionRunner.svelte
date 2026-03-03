@@ -173,17 +173,7 @@
   );
 </script>
 
-<div class="container px-4 py-6 md:py-10 space-y-10">
-  <div class="flex flex-col gap-2">
-    <h1 class="text-3xl md:text-5xl font-extrabold tracking-tight">
-      Earnings Predictions
-    </h1>
-    <p class="text-lg text-muted-foreground max-w-2xl">
-      Select models and filings to generate LLM-based earnings impact
-      predictions.
-    </p>
-  </div>
-
+<div class="space-y-8">
   <div class="grid grid-cols-1 md:grid-cols-3 gap-8">
     <div class="md:col-span-1 space-y-6">
       <Card>

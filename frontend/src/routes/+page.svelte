@@ -3,6 +3,7 @@
   import { api } from '$lib/api';
   import type { FilingRecord } from '$lib/types';
   import FilingsTable from '$lib/components/FilingsTable.svelte';
+  import PageHeader from '$lib/components/PageHeader.svelte';
   import { Input } from '$lib/components/ui/input';
   import { Button } from '$lib/components/ui/button';
   import {
@@ -12,13 +13,14 @@
     CardTitle,
     CardDescription,
   } from '$lib/components/ui/card';
+  import { Skeleton } from '$lib/components/ui/skeleton';
   import { Loader2, RefreshCw } from 'lucide-svelte';
   import * as Dialog from '$lib/components/ui/dialog';
   import PressReleasePanel from '$lib/components/PressReleasePanel.svelte';
   import { toast } from 'svelte-sonner';
 
   let filings = $state<FilingRecord[]>([]);
-  let loading = $state(false);
+  let loading = $state(true);
   let tickerInput = $state('');
   let lookbackDays = $state(365);
   let fetching = $state(false);
@@ -72,26 +74,22 @@
   });
 </script>
 
-<div class="container px-4 py-6 md:py-10 space-y-10">
-  <div class="flex flex-col gap-2">
-    <h1 class="text-3xl md:text-5xl font-extrabold tracking-tight">
-      Earnings Filings
-    </h1>
-    <p class="text-lg text-muted-foreground max-w-2xl">
-      Fetch and browse SEC 8-K (Item 2.02) filings with calculated returns.
-    </p>
-  </div>
+<PageHeader
+  title="Earnings Filings"
+  description="Fetch and browse SEC 8-K (Item 2.02) filings with calculated returns."
+/>
 
+<div class="space-y-6">
   <Card>
     <CardHeader>
       <CardTitle>Fetch New Filings</CardTitle>
       <CardDescription
-        >Enter stock stickers separated by commas to fetch recent earnings
+        >Enter stock tickers separated by commas to fetch recent earnings
         reports.</CardDescription
       >
     </CardHeader>
     <CardContent>
-      <div class="flex items-end gap-4">
+      <div class="flex flex-col sm:flex-row items-end gap-4">
         <div class="grid w-full max-w-sm items-center gap-1.5">
           <label for="tickers" class="text-sm font-medium">Tickers</label>
           <Input
@@ -100,7 +98,7 @@
             bind:value={tickerInput}
           />
         </div>
-        <div class="grid w-32 items-center gap-1.5">
+        <div class="grid w-full sm:w-32 items-center gap-1.5">
           <label for="lookback" class="text-sm font-medium"
             >Lookback (Days)</label
           >
@@ -124,9 +122,12 @@
       <CardTitle>Stored Filings</CardTitle>
     </CardHeader>
     <CardContent>
-      {#if loading && filings.length === 0}
-        <div class="flex justify-center py-12">
-          <Loader2 class="h-8 w-8 animate-spin text-muted-foreground" />
+      {#if loading}
+        <div class="space-y-3">
+          <Skeleton class="h-10 w-full" />
+          <Skeleton class="h-10 w-full" />
+          <Skeleton class="h-10 w-full" />
+          <Skeleton class="h-10 w-3/4" />
         </div>
       {:else}
         <FilingsTable {filings} onRowClick={handleRowClick} />
