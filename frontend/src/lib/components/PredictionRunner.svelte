@@ -111,6 +111,7 @@
       totalJobs = jobs.length;
       completedJobs = 0;
       let errorCount = 0;
+      let lastErrorStr = '';
 
       const CONCURRENCY = 4;
       let i = 0;
@@ -130,9 +131,11 @@
             }
             if (resp.errors.length > 0) {
               errorCount += resp.errors.length;
+              lastErrorStr = resp.errors[0].error;
             }
-          } catch (e) {
+          } catch (e: any) {
             errorCount += 1;
+            lastErrorStr = e.message || 'Unknown network error';
           } finally {
             completedJobs += 1;
           }
@@ -147,7 +150,9 @@
       await Promise.all(workers);
 
       if (errorCount > 0) {
-        toast.error(`${errorCount} errors occurred during prediction`);
+        toast.error(`${errorCount} errors occurred during prediction`, {
+          description: lastErrorStr,
+        });
       } else {
         toast.success(`Successfully ran ${results.length} predictions`);
       }

@@ -117,7 +117,10 @@ def _query_llm(model: str, messages: list[dict]) -> dict:
         )
     except Exception as e:
         err_msg = str(e).lower()
-        if any(x in err_msg for x in ["json_object", "response_format", "not supported"]):
+        if any(
+            x in err_msg
+            for x in ["json_object", "response_format", "not supported", "json mode is not enabled"]
+        ):
             response = client.chat.completions.create(
                 model=model,
                 messages=messages,
