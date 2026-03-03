@@ -26,7 +26,7 @@
   import { cn } from '$lib/utils';
   import ReturnCell from './ReturnCell.svelte';
   import TickerPerformanceTimeline from './TickerPerformanceTimeline.svelte';
-  import TopMissesTable from './TopMissesTable.svelte';
+  import ModelPredictionsTable from './ModelPredictionsTable.svelte';
 
   let metrics = $state<EvaluationMetric[]>([]);
   let filings = $state<string[]>([]);
@@ -38,10 +38,10 @@
   /** Comparison details for timeline chart (loaded when ticker is selected) */
   let comparisons = $state<ComparisonResult[]>([]);
 
-  /** Top misses (loaded on demand when user drills into a model) */
-  let topMisses = $state<ComparisonResult[]>([]);
-  let selectedModelForMisses = $state<string | null>(null);
-  let loadingMisses = $state(false);
+  /** All predictions (loaded on demand when user drills into a model) */
+  let modelPredictions = $state<ComparisonResult[]>([]);
+  let selectedModelForDetails = $state<string | null>(null);
+  let loadingDetails = $state(false);
 
   type SortKey =
     | 'model'
@@ -118,21 +118,25 @@
   }
 
   async function handleModelDrillDown(model: string) {
-    if (selectedModelForMisses === model) {
+    if (selectedModelForDetails === model) {
       // Toggle off
-      selectedModelForMisses = null;
-      topMisses = [];
+      selectedModelForDetails = null;
+      modelPredictions = [];
       return;
     }
-    selectedModelForMisses = model;
-    loadingMisses = true;
+    selectedModelForDetails = model;
+    loadingDetails = true;
     try {
-      const resp = await api.getTopMisses(model, 5);
-      topMisses = resp.comparisons;
+      const resp = await api.getEvaluationDetails(
+        undefined,
+        model,
+        selectedPromptId === 'ALL' ? undefined : selectedPromptId,
+      );
+      modelPredictions = resp.comparisons;
     } catch (e) {
       console.error(e);
     } finally {
-      loadingMisses = false;
+      loadingDetails = false;
     }
   }
 
@@ -333,7 +337,7 @@
           <div class="space-y-1">
             <CardTitle>Model Rankings</CardTitle>
             <CardDescription
-              >Click a model's MAE to see its top misses.</CardDescription
+              >Click a model's name to see all its predictions.</CardDescription
             >
           </div>
           <div class="w-full sm:w-auto">
@@ -373,7 +377,7 @@
               <Table.Row
                 class={cn(
                   'transition-colors',
-                  selectedModelForMisses === m.model && 'bg-accent',
+                  selectedModelForDetails === m.model && 'bg-accent',
                 )}
               >
                 <Table.Cell class="pl-6 font-mono text-muted-foreground">
@@ -381,19 +385,18 @@
                 </Table.Cell>
                 <Table.Cell
                   class="font-medium max-w-[200px] truncate"
-                  title={m.model}
+                  title="Click to view all predictions"
                 >
-                  {m.model}
+                  <button
+                    class="cursor-pointer hover:underline underline-offset-4 decoration-dashed outline-none"
+                    onclick={() => handleModelDrillDown(m.model)}
+                  >
+                    {m.model}
+                  </button>
                 </Table.Cell>
                 <Table.Cell class="text-center">{m.filing_count}</Table.Cell>
                 <Table.Cell class="text-right">
-                  <button
-                    class="cursor-pointer hover:underline underline-offset-4 decoration-dashed"
-                    onclick={() => handleModelDrillDown(m.model)}
-                    title="Click to see top misses"
-                  >
-                    <ReturnCell value={m.mae_t1d} />
-                  </button>
+                  <ReturnCell value={m.mae_t1d} />
                 </Table.Cell>
                 <Table.Cell class="text-right">
                   <ReturnCell value={m.mae_t7d} />
@@ -429,12 +432,12 @@
       </CardContent>
     </Card>
 
-    <!-- Top Misses Drill-Down (US4) -->
-    {#if selectedModelForMisses}
-      <TopMissesTable
-        comparisons={topMisses}
-        model={selectedModelForMisses}
-        loading={loadingMisses}
+    <!-- Model Predictions Details -->
+    {#if selectedModelForDetails}
+      <ModelPredictionsTable
+        comparisons={modelPredictions}
+        model={selectedModelForDetails}
+        loading={loadingDetails}
       />
     {/if}
 
