@@ -10,7 +10,7 @@
   import * as Table from '$lib/components/ui/table';
   import * as Dialog from '$lib/components/ui/dialog';
   import { Badge } from '$lib/components/ui/badge';
-  import { Loader2, List } from 'lucide-svelte';
+  import { Loader2, List, ArrowUpDown } from 'lucide-svelte';
   import { cn } from '$lib/utils';
 
   let {
@@ -40,6 +40,53 @@
 
   const modelShort = $derived(model.split('/').pop() ?? model);
   let selectedReasoningCell = $state<ComparisonResult | null>(null);
+
+  type SortKey = 'ticker' | 'filing_date' | 'predicted' | 'actual' | 'error';
+  let sortKey = $state<SortKey>('filing_date');
+  let sortDir = $state<'asc' | 'desc'>('desc');
+
+  function toggleSort(key: SortKey) {
+    if (sortKey === key) {
+      sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+    } else {
+      sortKey = key;
+      sortDir = 'desc';
+    }
+  }
+
+  const sortedComparisons = $derived(
+    [...comparisons].sort((a, b) => {
+      let valA: any;
+      let valB: any;
+
+      switch (sortKey) {
+        case 'ticker':
+          valA = a.ticker;
+          valB = b.ticker;
+          break;
+        case 'filing_date':
+          valA = new Date(a.filing_date).getTime();
+          valB = new Date(b.filing_date).getTime();
+          break;
+        case 'predicted':
+          valA = a.predicted_t1d_return ?? -Infinity;
+          valB = b.predicted_t1d_return ?? -Infinity;
+          break;
+        case 'actual':
+          valA = a.actual_t1d_return ?? -Infinity;
+          valB = b.actual_t1d_return ?? -Infinity;
+          break;
+        case 'error':
+          valA = Math.abs(a.error_t1d ?? -Infinity);
+          valB = Math.abs(b.error_t1d ?? -Infinity);
+          break;
+      }
+
+      if (valA < valB) return sortDir === 'asc' ? -1 : 1;
+      if (valA > valB) return sortDir === 'asc' ? 1 : -1;
+      return 0;
+    }),
+  );
 </script>
 
 <Card class="border-l-4 border-l-blue-500">
@@ -63,15 +110,25 @@
       <Table.Root>
         <Table.Header>
           <Table.Row>
-            <Table.Head>Ticker</Table.Head>
-            <Table.Head>Date</Table.Head>
-            <Table.Head class="text-right">Predicted</Table.Head>
-            <Table.Head class="text-right">Actual</Table.Head>
-            <Table.Head class="text-right">Error</Table.Head>
+            {#each [{ key: 'ticker', label: 'Ticker', align: '' }, { key: 'filing_date', label: 'Date', align: '' }, { key: 'predicted', label: 'Predicted', align: 'text-right' }, { key: 'actual', label: 'Actual', align: 'text-right' }, { key: 'error', label: 'Error', align: 'text-right' }] as col}
+              <Table.Head class={col.align}>
+                <button
+                  class="inline-flex items-center gap-1.5 cursor-pointer select-none hover:text-foreground transition-colors outline-none"
+                  onclick={() => toggleSort(col.key as SortKey)}
+                >
+                  {col.label}
+                  <ArrowUpDown
+                    class="h-3.5 w-3.5 {sortKey === col.key
+                      ? 'text-foreground'
+                      : 'text-muted-foreground/50'}"
+                  />
+                </button>
+              </Table.Head>
+            {/each}
           </Table.Row>
         </Table.Header>
         <Table.Body>
-          {#each comparisons as c}
+          {#each sortedComparisons as c}
             <Table.Row>
               <Table.Cell>
                 <Badge variant="outline" class="font-mono">{c.ticker}</Badge>
