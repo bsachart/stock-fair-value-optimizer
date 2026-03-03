@@ -141,10 +141,10 @@
               <th class="px-6 py-3 font-medium">Model</th>
               <th class="px-6 py-3 font-medium text-right">Actual</th>
               <th class="px-6 py-3 font-medium text-right bg-primary/5"
-                >{promptA.name || 'Prompt A'} Error</th
+                >{promptA.name || 'Prompt A'} Δ</th
               >
               <th class="px-6 py-3 font-medium text-right"
-                >{promptB.name || 'Prompt B'} Error</th
+                >{promptB.name || 'Prompt B'} Δ</th
               >
             </tr>
           </thead>
@@ -199,6 +199,16 @@
                   <div class="text-[10px] text-muted-foreground uppercase mt-1">
                     Pred: {formatPct(pair.prompt_b_pred_t1d)}
                   </div>
+                </td>
+              </tr>
+            {:else}
+              <tr>
+                <td
+                  colspan="5"
+                  class="px-6 py-8 text-center text-muted-foreground"
+                >
+                  No comparison pairs found. Run predictions with both prompts
+                  on the selected filings first.
                 </td>
               </tr>
             {/each}
