@@ -27,9 +27,9 @@ cd src [ONLY COMMANDS FOR ACTIVE TECHNOLOGIES][ONLY COMMANDS FOR ACTIVE TECHNOLO
 Python 3.11+ (Pydantic v2, Polars), TypeScript (Svelte): Follow standard conventions
 
 ## Recent Changes
+- 005-prompt-deduplication-ux: Added Python 3.12+ (Pydantic v2, Polars) + yfinance, edgar, OpenRouter, httpx, polars, pydantic
 - 004-ui-ux-polish: Added Python 3.12+ (Pydantic v2, Polars) + yfinance, edgar, OpenRouter, httpx, polars, pydantic
 - 003-prompt-management: Added Python 3.12+ (Pydantic v2, Polars) + OpenRouter, polars, pydantic, sqlite3
-- 002-visualize-predictions: Added Python 3.12+ (Backend), TypeScript / Svelte 5 (Frontend)
 
 
 <!-- MANUAL ADDITIONS START -->
