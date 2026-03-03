@@ -48,13 +48,26 @@ async function request<T>(
 
     if (!resp.ok) {
       let message = `Request failed with status ${resp.status}`;
+      let parsedDetail = null;
       try {
         const err = await resp.json();
-        message = err.detail || message;
+        parsedDetail = err.detail;
+        if (typeof err.detail === 'string') {
+          message = err.detail;
+        } else if (
+          err.detail &&
+          typeof err.detail === 'object' &&
+          err.detail.message
+        ) {
+          message = err.detail.message;
+        }
       } catch {
         /* ignore parse error */
       }
-      throw new Error(message);
+      const error = new Error(message);
+      (error as any).status = resp.status;
+      (error as any).detail = parsedDetail;
+      throw error;
     }
 
     const data = await resp.json();

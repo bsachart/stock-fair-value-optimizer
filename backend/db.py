@@ -259,7 +259,20 @@ class Database:
 
     # --- Prompts ---
 
+    def check_duplicate_prompt(self, system_prompt: str) -> str | None:
+        """Check if a prompt with the exact content already exists."""
+        system_prompt = system_prompt.strip()
+        row = self._conn.execute(
+            "SELECT id FROM prompts WHERE system_prompt = ?", (system_prompt,)
+        ).fetchone()
+        return row["id"] if row else None
+
     def save_prompt(self, system_prompt: str, name: str | None = None) -> PromptRecord:
+        system_prompt = system_prompt.strip()
+        dup_id = self.check_duplicate_prompt(system_prompt)
+        if dup_id:
+            raise ValueError(dup_id)
+
         prompt_id = str(uuid.uuid4())
         now = datetime.now(tz=UTC).isoformat()
         if not name:

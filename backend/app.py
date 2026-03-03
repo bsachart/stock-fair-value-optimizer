@@ -406,7 +406,16 @@ def list_prompts():
 
 @app.post("/api/prompts", response_model=PromptRecord, status_code=201)
 def create_prompt(req: CreatePromptRequest):
-    return db.save_prompt(system_prompt=req.system_prompt, name=req.name)
+    try:
+        return db.save_prompt(system_prompt=req.system_prompt, name=req.name)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "A prompt with this exact content already exists",
+                "conflicting_id": str(e),
+            },
+        ) from e
 
 
 @app.put("/api/prompts/{prompt_id}", response_model=PromptRecord)

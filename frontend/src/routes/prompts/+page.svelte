@@ -1,54 +1,32 @@
 <script lang="ts">
   import { invalidate } from '$app/navigation';
   import { Button } from '$lib/components/ui/button';
-  import { Input } from '$lib/components/ui/input';
-  import { Textarea } from '$lib/components/ui/textarea';
-  import { Label } from '$lib/components/ui/label';
   import PageHeader from '$lib/components/PageHeader.svelte';
   import TruncatedText from '$lib/components/TruncatedText.svelte';
+  import PromptEditorDialog from '$lib/components/PromptEditorDialog.svelte';
   import { api } from '$lib/api';
   import { toast } from 'svelte-sonner';
+  import { Plus } from 'lucide-svelte';
 
   let { data } = $props();
 
-  let name = $state('');
-  let systemPrompt = $state('');
-  let isSubmitting = $state(false);
-
+  let isDialogOpen = $state(false);
   let editingId = $state<string | null>(null);
+  let initialName = $state('');
+  let initialPrompt = $state('');
 
-  async function handleSubmit(e: Event) {
-    e.preventDefault();
-    if (!systemPrompt.trim()) return;
-
-    isSubmitting = true;
-    try {
-      await api.createPrompt({
-        name: name || undefined,
-        system_prompt: systemPrompt,
-      });
-      toast.success(
-        editingId
-          ? 'Prompt cloned successfully'
-          : 'Prompt created successfully',
-      );
-
-      name = '';
-      systemPrompt = '';
-      editingId = null;
-      await invalidate('api:prompts');
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to save prompt');
-    } finally {
-      isSubmitting = false;
-    }
+  function openNewPrompt() {
+    editingId = null;
+    initialName = '';
+    initialPrompt = '';
+    isDialogOpen = true;
   }
 
   function editPrompt(p: any) {
-    name = `${p.name} (Clone)`;
-    systemPrompt = p.system_prompt;
+    initialName = `${p.name} (Clone)`;
+    initialPrompt = p.system_prompt;
     editingId = p.id;
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    isDialogOpen = true;
   }
 
   async function deletePrompt(id: string) {
@@ -61,127 +39,99 @@
       toast.error(err.message || 'Failed to delete prompt');
     }
   }
+
+  function handleConflict(id: string) {
+    setTimeout(() => {
+      const el = document.getElementById(`prompt-${id}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.add(
+          'ring-2',
+          'ring-destructive',
+          'ring-offset-2',
+          'transition-all',
+          'duration-500',
+        );
+        setTimeout(() => {
+          el.classList.remove('ring-2', 'ring-destructive', 'ring-offset-2');
+        }, 2500);
+      }
+    }, 100);
+  }
 </script>
 
-<PageHeader
-  title="Prompts"
-  description="Manage system prompts for LLM predictions. Editing creates a new version to preserve history."
-/>
+<div class="flex justify-between items-start md:items-end mb-6">
+  <PageHeader
+    title="Prompts"
+    description="Manage system prompts for LLM predictions. Editing creates a new version to preserve history."
+  />
+  <Button onclick={openNewPrompt} class="shrink-0 gap-2">
+    <Plus class="w-4 h-4" />
+    <span class="hidden sm:inline">Create Prompt</span>
+  </Button>
+</div>
 
-<div class="grid gap-8 md:grid-cols-[400px_1fr]">
-  <!-- Form Side -->
-  <div class="space-y-6 md:sticky md:top-24 self-start">
-    <div class="rounded-lg border bg-card text-card-foreground shadow-sm">
-      <div class="flex flex-col space-y-1.5 p-6 pb-4">
-        <h3 class="font-semibold leading-none tracking-tight">
-          {editingId ? 'Clone Prompt' : 'New Prompt'}
-        </h3>
-      </div>
-      <div class="p-6 pt-0">
-        <form onsubmit={handleSubmit} class="space-y-4">
-          <div class="space-y-2">
-            <Label for="name">Name (optional)</Label>
-            <Input
-              id="name"
-              bind:value={name}
-              placeholder="e.g. Base Quant Model v2"
-            />
-          </div>
-
-          <div class="space-y-2">
-            <Label for="systemPrompt">System Prompt</Label>
-            <Textarea
-              id="systemPrompt"
-              bind:value={systemPrompt}
-              placeholder="You are a quantitative analyst..."
-              class="min-h-[250px] font-mono text-xs"
-              required
-            />
-          </div>
-
-          <div class="flex gap-2">
-            <Button
-              type="submit"
-              disabled={isSubmitting || !systemPrompt.trim()}
-              class="flex-1 w-full"
+<div class="space-y-4 max-w-5xl mx-auto w-full">
+  {#each data.prompts as p}
+    <div
+      id="prompt-{p.id}"
+      class="rounded-lg border bg-card text-card-foreground shadow-sm p-6 relative group transition-colors hover:border-border/80 outline-none focus-within:ring-2 focus-within:ring-ring"
+    >
+      <div class="flex justify-between items-start mb-4 gap-4">
+        <div>
+          <h3 class="font-semibold text-lg">{p.name}</h3>
+          <div
+            class="text-sm text-muted-foreground flex flex-wrap items-center gap-2 mt-1.5"
+          >
+            <span
+              class="font-mono bg-muted/50 px-1.5 py-0.5 rounded text-[11px] border"
+              >{p.id.split('-')[0]}</span
             >
-              {isSubmitting
-                ? 'Saving...'
-                : editingId
-                  ? 'Clone Prompt'
-                  : 'Create Prompt'}
-            </Button>
-            {#if editingId}
-              <Button
-                type="button"
-                variant="outline"
-                onclick={() => {
-                  editingId = null;
-                  name = '';
-                  systemPrompt = '';
-                }}>Cancel</Button
-              >
-            {/if}
+            <span class="text-muted-foreground/30">•</span>
+            <span
+              >{new Date(p.created_at).toLocaleDateString(undefined, {
+                year: 'numeric',
+                month: 'short',
+                day: 'numeric',
+              })}</span
+            >
+            <span class="text-muted-foreground/30">•</span>
+            <span>{p.content_length} chars</span>
           </div>
-        </form>
+        </div>
+        <div
+          class="flex shrink-0 gap-2 opacity-0 group-hover:opacity-100 transition-opacity focus-within:opacity-100"
+        >
+          <Button variant="secondary" size="sm" onclick={() => editPrompt(p)}>
+            Clone
+          </Button>
+          <Button
+            variant="destructive"
+            size="sm"
+            onclick={() => deletePrompt(p.id)}
+            disabled={p.id === 'default'}
+          >
+            Delete
+          </Button>
+        </div>
+      </div>
+      <div class="bg-muted/50 p-4 rounded-md border border-border/50">
+        <TruncatedText text={p.system_prompt} maxLength={200} />
       </div>
     </div>
-  </div>
-
-  <!-- List Side -->
-  <div class="space-y-4">
-    {#each data.prompts as p}
-      <div
-        class="rounded-lg border bg-card text-card-foreground shadow-sm p-6 relative group transition-colors hover:border-border/80 outline-none focus-within:ring-2 focus-within:ring-ring"
-      >
-        <div class="flex justify-between items-start mb-4 gap-4">
-          <div>
-            <h3 class="font-semibold text-lg">{p.name}</h3>
-            <div
-              class="text-sm text-muted-foreground flex flex-wrap items-center gap-2 mt-1.5"
-            >
-              <span
-                class="font-mono bg-muted/50 px-1.5 py-0.5 rounded text-[11px] border"
-                >{p.id.split('-')[0]}</span
-              >
-              <span class="text-muted-foreground/30">•</span>
-              <span
-                >{new Date(p.created_at).toLocaleDateString(undefined, {
-                  year: 'numeric',
-                  month: 'short',
-                  day: 'numeric',
-                })}</span
-              >
-              <span class="text-muted-foreground/30">•</span>
-              <span>{p.content_length} chars</span>
-            </div>
-          </div>
-          <div
-            class="flex shrink-0 gap-2 opacity-0 group-hover:opacity-100 transition-opacity focus-within:opacity-100"
-          >
-            <Button variant="secondary" size="sm" onclick={() => editPrompt(p)}>
-              Clone
-            </Button>
-            <Button
-              variant="destructive"
-              size="sm"
-              onclick={() => deletePrompt(p.id)}
-              disabled={p.id === 'default'}
-            >
-              Delete
-            </Button>
-          </div>
-        </div>
-        <div class="bg-muted/50 p-4 rounded-md border border-border/50">
-          <TruncatedText text={p.system_prompt} maxLength={200} />
-        </div>
-      </div>
-    {:else}
-      <div
-        class="text-center p-12 text-muted-foreground border rounded-lg border-dashed"
-      >
-        No prompts found. Create one to get started!
-      </div>
-    {/each}
-  </div>
+  {:else}
+    <div
+      class="text-center p-12 text-muted-foreground border rounded-lg border-dashed max-w-5xl mx-auto"
+    >
+      No prompts found. Create one to get started!
+    </div>
+  {/each}
 </div>
+
+<PromptEditorDialog
+  bind:open={isDialogOpen}
+  {editingId}
+  {initialName}
+  {initialPrompt}
+  onConflict={handleConflict}
+/>

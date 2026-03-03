@@ -114,9 +114,13 @@ class TestPromptsAPI:
         assert resp.json()["system_prompt"] == "Custom prompt"
 
     def test_create_duplicate_prompt(self):
-        self.client.post("/api/prompts", json={"system_prompt": "Same"})
-        resp = self.client.post("/api/prompts", json={"system_prompt": "Same"})
-        assert resp.status_code == 201
+        resp1 = self.client.post("/api/prompts", json={"system_prompt": "Same"})
+        assert resp1.status_code == 201
+
+        resp2 = self.client.post("/api/prompts", json={"system_prompt": "  Same  "})
+        assert resp2.status_code == 409
+        assert "already exists" in resp2.json()["detail"]["message"]
+        assert resp2.json()["detail"]["conflicting_id"] == resp1.json()["id"]
 
     def test_update_and_delete_prompt(self):
         saved = self.client.post("/api/prompts", json={"name": "Old", "system_prompt": "p"}).json()
