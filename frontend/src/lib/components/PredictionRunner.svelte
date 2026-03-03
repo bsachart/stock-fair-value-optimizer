@@ -19,8 +19,9 @@
   import { Checkbox } from '$lib/components/ui/checkbox';
   import { Label } from '$lib/components/ui/label';
   import * as Select from '$lib/components/ui/select';
+  import * as Tooltip from '$lib/components/ui/tooltip';
+  import { Skeleton } from '$lib/components/ui/skeleton';
   import { Loader2, Play } from 'lucide-svelte';
-  import { Tabs, TabsList, TabsTrigger } from '$lib/components/ui/tabs';
   import { toast } from 'svelte-sonner';
   import ResultsTable from './ResultsTable.svelte';
   import ComparisonCard from './ComparisonCard.svelte';
@@ -38,11 +39,28 @@
 
   let mode = $state<'single' | 'compare'>('single');
 
+  let initialLoading = $state(true);
   let running = $state(false);
   let results = $state<PredictionResult[]>([]);
   let compareResults = $state<ComparisonRunResult | null>(null);
 
+  const canRun = $derived(
+    selectedModelIds.length > 0 &&
+      selectedFilingKeys.length > 0 &&
+      (mode === 'single' || (selectedPromptId && selectedPromptIdB)),
+  );
+  const runDisabledReason = $derived(
+    selectedModelIds.length === 0
+      ? 'Select at least one model'
+      : selectedFilingKeys.length === 0
+        ? 'Select at least one filing'
+        : mode === 'compare' && (!selectedPromptId || !selectedPromptIdB)
+          ? 'Select two prompts to compare'
+          : '',
+  );
+
   async function loadInitialData() {
+    initialLoading = true;
     try {
       const [m, p, f] = await Promise.all([
         api.listModels(),
@@ -63,6 +81,8 @@
       }
     } catch (e) {
       toast.error('Failed to load setup data');
+    } finally {
+      initialLoading = false;
     }
   }
 
@@ -182,57 +202,46 @@
           <CardDescription>Select models, filings, and prompt.</CardDescription>
         </CardHeader>
         <CardContent class="space-y-6">
-          <!-- Modes -->
-          <div class="grid grid-cols-2 gap-2 bg-muted p-1 rounded-md mb-2">
-            <button
-              class="px-3 py-1.5 text-sm font-medium rounded-sm transition-all focus:outline-none {mode ===
-              'single'
-                ? 'bg-background shadow-sm text-foreground'
-                : 'text-muted-foreground hover:text-foreground'}"
-              onclick={() => (mode = 'single')}
-            >
-              Single Prompt
-            </button>
-            <button
-              class="px-3 py-1.5 text-sm font-medium rounded-sm transition-all focus:outline-none {mode ===
-              'compare'
-                ? 'bg-background shadow-sm text-foreground'
-                : 'text-muted-foreground hover:text-foreground'}"
-              onclick={() => (mode = 'compare')}
-            >
-              Compare Prompts
-            </button>
-          </div>
-
-          <ModelSelector {models} bind:selectedIds={selectedModelIds} />
-
-          <div class="space-y-4 border rounded-md p-4 bg-muted/10">
-            <div class="space-y-2">
-              <Label>{mode === 'compare' ? 'Prompt A' : 'Prompt'}</Label>
-              <Select.Root type="single" bind:value={selectedPromptId}>
-                <Select.Trigger class="w-full bg-background">
-                  {prompts.find((p) => p.id === selectedPromptId)?.name ||
-                    'Select prompt'}
-                </Select.Trigger>
-                <Select.Content>
-                  {#each prompts as prompt}
-                    <Select.Item value={prompt.id}>
-                      {prompt.name}
-                    </Select.Item>
-                  {/each}
-                </Select.Content>
-              </Select.Root>
+          {#if initialLoading}
+            <div class="space-y-4">
+              <Skeleton class="h-9 w-full rounded-md" />
+              <Skeleton class="h-24 w-full rounded-md" />
+              <Skeleton class="h-9 w-full rounded-md" />
+              <Skeleton class="h-32 w-full rounded-md" />
+              <Skeleton class="h-10 w-full rounded-md" />
+            </div>
+          {:else}
+            <!-- Modes -->
+            <div class="grid grid-cols-2 gap-2 bg-muted p-1 rounded-md mb-2">
+              <button
+                class="px-3 py-1.5 text-sm font-medium rounded-sm transition-all focus:outline-none {mode ===
+                'single'
+                  ? 'bg-background shadow-sm text-foreground'
+                  : 'text-muted-foreground hover:text-foreground'}"
+                onclick={() => (mode = 'single')}
+              >
+                Single Prompt
+              </button>
+              <button
+                class="px-3 py-1.5 text-sm font-medium rounded-sm transition-all focus:outline-none {mode ===
+                'compare'
+                  ? 'bg-background shadow-sm text-foreground'
+                  : 'text-muted-foreground hover:text-foreground'}"
+                onclick={() => (mode = 'compare')}
+              >
+                Compare Prompts
+              </button>
             </div>
 
-            {#if mode === 'compare'}
+            <ModelSelector {models} bind:selectedIds={selectedModelIds} />
+
+            <div class="space-y-4 border rounded-md p-4 bg-muted/10">
               <div class="space-y-2">
-                <Label>Prompt B</Label>
-                <Select.Root type="single" bind:value={selectedPromptIdB}>
-                  <Select.Trigger
-                    class="w-full bg-background border-primary/20"
-                  >
-                    {prompts.find((p) => p.id === selectedPromptIdB)?.name ||
-                      'Select prompt B'}
+                <Label>{mode === 'compare' ? 'Prompt A' : 'Prompt'}</Label>
+                <Select.Root type="single" bind:value={selectedPromptId}>
+                  <Select.Trigger class="w-full bg-background">
+                    {prompts.find((p) => p.id === selectedPromptId)?.name ||
+                      'Select prompt'}
                   </Select.Trigger>
                   <Select.Content>
                     {#each prompts as prompt}
@@ -243,20 +252,59 @@
                   </Select.Content>
                 </Select.Root>
               </div>
-            {/if}
-          </div>
 
-          <FilingSelector {filings} bind:selectedKeys={selectedFilingKeys} />
+              {#if mode === 'compare'}
+                <div class="space-y-2">
+                  <Label>Prompt B</Label>
+                  <Select.Root type="single" bind:value={selectedPromptIdB}>
+                    <Select.Trigger
+                      class="w-full bg-background border-primary/20"
+                    >
+                      {prompts.find((p) => p.id === selectedPromptIdB)?.name ||
+                        'Select prompt B'}
+                    </Select.Trigger>
+                    <Select.Content>
+                      {#each prompts as prompt}
+                        <Select.Item value={prompt.id}>
+                          {prompt.name}
+                        </Select.Item>
+                      {/each}
+                    </Select.Content>
+                  </Select.Root>
+                </div>
+              {/if}
+            </div>
 
-          <Button class="w-full" onclick={handleRun} disabled={running}>
-            {#if running}
-              <Loader2 class="mr-2 h-4 w-4 animate-spin" />
-              Running...
+            <FilingSelector {filings} bind:selectedKeys={selectedFilingKeys} />
+
+            {#if canRun}
+              <Button class="w-full" onclick={handleRun} disabled={running}>
+                {#if running}
+                  <Loader2 class="mr-2 h-4 w-4 animate-spin" />
+                  Running...
+                {:else}
+                  <Play class="mr-2 h-4 w-4" />
+                  Run Predictions
+                {/if}
+              </Button>
             {:else}
-              <Play class="mr-2 h-4 w-4" />
-              Run Predictions
+              <Tooltip.Root>
+                <Tooltip.Trigger class="w-full">
+                  {#snippet child({ props })}
+                    <div {...props} class="w-full">
+                      <Button class="w-full pointer-events-none" disabled>
+                        <Play class="mr-2 h-4 w-4" />
+                        Run Predictions
+                      </Button>
+                    </div>
+                  {/snippet}
+                </Tooltip.Trigger>
+                <Tooltip.Content>
+                  <p>{runDisabledReason}</p>
+                </Tooltip.Content>
+              </Tooltip.Root>
             {/if}
-          </Button>
+          {/if}
         </CardContent>
       </Card>
     </div>
