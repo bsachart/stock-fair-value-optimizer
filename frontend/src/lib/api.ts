@@ -70,6 +70,10 @@ async function request<T>(
       throw error;
     }
 
+    if (resp.status === 204) {
+      return undefined as T;
+    }
+
     const data = await resp.json();
     if (useCache) {
       cache.set(path, { data, timestamp: Date.now() });
