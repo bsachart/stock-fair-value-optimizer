@@ -20,6 +20,7 @@
     Trophy,
     Target,
     Activity,
+    ArrowUpDown,
   } from 'lucide-svelte';
   import { cn } from '$lib/utils';
   import ReturnCell from './ReturnCell.svelte';
@@ -38,6 +39,36 @@
   let topMisses = $state<ComparisonResult[]>([]);
   let selectedModelForMisses = $state<string | null>(null);
   let loadingMisses = $state(false);
+
+  type SortKey =
+    | 'model'
+    | 'filing_count'
+    | 'mae_t1d'
+    | 'mae_t7d'
+    | 'directional_accuracy_t1d'
+    | 'directional_accuracy_t7d';
+  let sortKey = $state<SortKey>('mae_t1d');
+  let sortDir = $state<'asc' | 'desc'>('asc');
+
+  function toggleSort(key: SortKey) {
+    if (sortKey === key) {
+      sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+    } else {
+      sortKey = key;
+      sortDir = 'asc';
+    }
+  }
+
+  const sortedMetrics = $derived(
+    [...metrics].sort((a, b) => {
+      const aVal = a[sortKey];
+      const bVal = b[sortKey];
+      if (aVal === null || aVal === undefined) return 1;
+      if (bVal === null || bVal === undefined) return -1;
+      const cmp = aVal < bVal ? -1 : aVal > bVal ? 1 : 0;
+      return sortDir === 'asc' ? cmp : -cmp;
+    }),
+  );
 
   async function loadData() {
     loading = true;
@@ -268,16 +299,25 @@
           <Table.Header>
             <Table.Row>
               <Table.Head class="pl-6">Rank</Table.Head>
-              <Table.Head>Model</Table.Head>
-              <Table.Head class="text-center">Filings</Table.Head>
-              <Table.Head class="text-right">MAE (T+1)</Table.Head>
-              <Table.Head class="text-right">MAE (T+7)</Table.Head>
-              <Table.Head class="text-right">Dir. Acc (T+1)</Table.Head>
-              <Table.Head class="text-right">Dir. Acc (T+7)</Table.Head>
+              {#each [{ key: 'model', label: 'Model', align: '' }, { key: 'filing_count', label: 'Filings', align: 'text-center' }, { key: 'mae_t1d', label: 'MAE (T+1)', align: 'text-right' }, { key: 'mae_t7d', label: 'MAE (T+7)', align: 'text-right' }, { key: 'directional_accuracy_t1d', label: 'Dir. Acc (T+1)', align: 'text-right' }, { key: 'directional_accuracy_t7d', label: 'Dir. Acc (T+7)', align: 'text-right' }] as col}
+                <Table.Head class={col.align}>
+                  <button
+                    class="inline-flex items-center gap-1.5 cursor-pointer select-none hover:text-foreground transition-colors"
+                    onclick={() => toggleSort(col.key as SortKey)}
+                  >
+                    {col.label}
+                    <ArrowUpDown
+                      class="h-3.5 w-3.5 {sortKey === col.key
+                        ? 'text-foreground'
+                        : 'text-muted-foreground/50'}"
+                    />
+                  </button>
+                </Table.Head>
+              {/each}
             </Table.Row>
           </Table.Header>
           <Table.Body>
-            {#each metrics as m, i}
+            {#each sortedMetrics as m, i}
               <Table.Row
                 class={cn(
                   'transition-colors',
@@ -307,22 +347,26 @@
                   <ReturnCell value={m.mae_t7d} />
                 </Table.Cell>
                 <Table.Cell class="text-right">
-                  <Badge
-                    variant={(m.directional_accuracy_t1d || 0) > 0.5
-                      ? 'default'
-                      : 'outline'}
-                  >
-                    {formatPct(m.directional_accuracy_t1d)}
-                  </Badge>
+                  <div class="flex justify-end">
+                    <Badge
+                      variant={(m.directional_accuracy_t1d || 0) > 0.5
+                        ? 'default'
+                        : 'outline'}
+                    >
+                      {formatPct(m.directional_accuracy_t1d)}
+                    </Badge>
+                  </div>
                 </Table.Cell>
                 <Table.Cell class="text-right">
-                  <Badge
-                    variant={(m.directional_accuracy_t7d || 0) > 0.5
-                      ? 'default'
-                      : 'outline'}
-                  >
-                    {formatPct(m.directional_accuracy_t7d)}
-                  </Badge>
+                  <div class="flex justify-end">
+                    <Badge
+                      variant={(m.directional_accuracy_t7d || 0) > 0.5
+                        ? 'default'
+                        : 'outline'}
+                    >
+                      {formatPct(m.directional_accuracy_t7d)}
+                    </Badge>
+                  </div>
                 </Table.Cell>
               </Table.Row>
             {/each}

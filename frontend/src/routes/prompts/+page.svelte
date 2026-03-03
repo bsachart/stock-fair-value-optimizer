@@ -5,6 +5,7 @@
   import { Textarea } from '$lib/components/ui/textarea';
   import { Label } from '$lib/components/ui/label';
   import PageHeader from '$lib/components/PageHeader.svelte';
+  import TruncatedText from '$lib/components/TruncatedText.svelte';
   import { api } from '$lib/api';
   import { toast } from 'svelte-sonner';
 
@@ -171,11 +172,8 @@
             </Button>
           </div>
         </div>
-        <div
-          class="bg-muted/50 p-4 rounded-md overflow-x-auto max-h-[300px] overflow-y-auto border border-border/50"
-        >
-          <pre
-            class="text-xs font-mono text-muted-foreground whitespace-pre-wrap leading-relaxed">{p.system_prompt}</pre>
+        <div class="bg-muted/50 p-4 rounded-md border border-border/50">
+          <TruncatedText text={p.system_prompt} maxLength={200} />
         </div>
       </div>
     {:else}
