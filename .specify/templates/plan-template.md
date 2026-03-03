@@ -38,6 +38,7 @@ _GATE: Must pass before Phase 0 research. Re-check after Phase 1 design._
 - [ ] **Ousterhout Principles**: Is the interface shallow? Is complexity pulled down?
 - [ ] **Errors**: Are errors defined out of existence (defaults, internal normalization)?
 - [ ] **Quality**: Are `pytest` and `ruff` configured/planned?
+- [ ] **End-to-End Verification**: Are you verifying the changes end-to-end to prevent silent failures?
 
 ## Project Structure
 

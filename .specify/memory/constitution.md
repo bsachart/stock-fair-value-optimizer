@@ -1,21 +1,24 @@
 <!--
 Sync Impact Report:
-- Version change: 1.2.0 -> 1.2.1
+- Version change: 1.2.1 -> 1.2.2
 - List of modified principles:
     - [PRINCIPLE_1_NAME] -> Data Integrity (Temporal Precision)
     - [PRINCIPLE_2_NAME] -> LLM Resilience
     - [PRINCIPLE_3_NAME] -> Local-First Traceability
     - [PRINCIPLE_4_NAME] -> Deep Modules (Ousterhout)
     - [PRINCIPLE_5_NAME] -> Define Errors Out of Existence
+    - [PRINCIPLE_6_NAME] -> Reproducibility
+    - [PRINCIPLE_7_NAME] -> End-to-End Verification (Added)
 - Added sections: Technology Stack, Development Workflow
 - Removed sections: N/A
 - Templates requiring updates:
-    - .specify/templates/plan-template.md (✅ updated)
-    - .specify/templates/spec-template.md (✅ updated)
-    - .specify/templates/tasks-template.md (✅ updated)
+    - .specify/templates/plan-template.md
+    - .specify/templates/spec-template.md
+    - .specify/templates/tasks-template.md
 - Follow-up TODOs: N/A
 - Amendments:
     - 1.2.1: Removed OpenAI, switched to OpenRouter-only for simplicity.
+    - 1.2.2: Added requirement to always verify new logic works end-to-end to prevent silent integration failures.
 -->
 
 # BSA Chart Earnings Benchmark Constitution
@@ -52,6 +55,11 @@ Design APIs and data flows so that error cases are naturally avoided or handled 
 Configuration-driven runs with deterministic caching. Any run can be recreated given the same `config.py` and local data state.
 **Rationale**: Essential for benchmark scientific rigor.
 
+### VII. End-to-End Verification
+
+Always manually test or verify that newly added logic is working end-to-end to avoid silent failures, missing environment variables, or unexpected integration issues.
+**Rationale**: Unit tests and type checking do not catch all integration or runtime configuration issues.
+
 ## Technology Stack
 
 ### Backend
@@ -87,4 +95,4 @@ Configuration-driven runs with deterministic caching. Any run can be recreated g
 
 This constitution supersedes all other informal practices. Amendments require a version bump and a Sync Impact Report update.
 
-**Version**: 1.2.1 | **Ratified**: 2026-03-01 | **Last Amended**: 2026-03-01
+**Version**: 1.2.2 | **Ratified**: 2026-03-01 | **Last Amended**: 2026-03-03

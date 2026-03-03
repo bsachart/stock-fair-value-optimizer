@@ -9,9 +9,11 @@ import os
 import sqlite3
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
 
 import httpx
 import polars as pl
+from dotenv import load_dotenv
 from edgar import Company, set_identity
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -42,6 +44,9 @@ from schema import (
     TopMissesResponse,
     UpdatePromptRequest,
 )
+
+# Load .env from project root (one level up from backend/)
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 # Market midday in UTC (1 PM ET)
 _MARKET_MIDDAY_UTC = time(18, 0)
