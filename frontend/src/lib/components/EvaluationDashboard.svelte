@@ -352,6 +352,7 @@
                       variant={(m.directional_accuracy_t1d || 0) > 0.5
                         ? 'default'
                         : 'outline'}
+                      class="min-w-[72px] justify-center tabular-nums"
                     >
                       {formatPct(m.directional_accuracy_t1d)}
                     </Badge>
@@ -363,6 +364,7 @@
                       variant={(m.directional_accuracy_t7d || 0) > 0.5
                         ? 'default'
                         : 'outline'}
+                      class="min-w-[72px] justify-center tabular-nums"
                     >
                       {formatPct(m.directional_accuracy_t7d)}
                     </Badge>
