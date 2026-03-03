@@ -6,6 +6,7 @@
     CardHeader,
     CardTitle,
   } from '$lib/components/ui/card';
+  import * as Dialog from '$lib/components/ui/dialog';
   import { Badge } from '$lib/components/ui/badge';
   import { cn } from '$lib/utils';
 
@@ -39,6 +40,8 @@
     if (absPct < 3) return 'text-amber-600 dark:text-amber-400';
     return 'text-rose-600 dark:text-rose-400';
   }
+
+  let selectedReasoningCell = $state<ComparisonResult | null>(null);
 
   /** Unique models present in the data */
   const models = $derived(
@@ -309,9 +312,18 @@
                   )}
                   <td class="text-right py-1.5 px-2 font-mono">
                     {#if c}
-                      <span class={deltaColor(c.error_t1d)}>
+                      <button
+                        class={cn(
+                          'cursor-pointer hover:underline underline-offset-4 decoration-dashed outline-none',
+                          deltaColor(c.error_t1d),
+                        )}
+                        onclick={() => {
+                          selectedReasoningCell = c;
+                        }}
+                        title="Click to view reasoning"
+                      >
                         {formatPct(c.predicted_t1d_return)}
-                      </span>
+                      </button>
                     {:else}
                       —
                     {/if}
@@ -325,3 +337,59 @@
     {/if}
   </CardContent>
 </Card>
+
+<Dialog.Root
+  open={selectedReasoningCell !== null}
+  onOpenChange={(v) => {
+    if (!v) selectedReasoningCell = null;
+  }}
+>
+  <Dialog.Content class="sm:max-w-[500px]">
+    <Dialog.Header>
+      <Dialog.Title>Prediction Details</Dialog.Title>
+      <Dialog.Description>
+        {selectedReasoningCell?.model.split('/').pop()} on {selectedReasoningCell?.filing_date}
+      </Dialog.Description>
+    </Dialog.Header>
+    <div class="py-4 space-y-4">
+      <div
+        class="grid grid-cols-2 gap-4 text-sm font-mono text-muted-foreground p-3 border rounded-md bg-muted/10"
+      >
+        <div>
+          <span class="mr-2">Predicted T+1:</span>
+          <span class="text-foreground"
+            >{formatPct(
+              selectedReasoningCell?.predicted_t1d_return ?? null,
+            )}</span
+          >
+        </div>
+        <div>
+          <span class="mr-2">Actual T+1:</span>
+          <span class="text-foreground"
+            >{formatPct(selectedReasoningCell?.actual_t1d_return ?? null)}</span
+          >
+        </div>
+        <div class="col-span-2">
+          <span class="mr-2">Prediction Error:</span>
+          <span
+            class={cn(
+              'font-bold tabular-nums',
+              deltaColor(selectedReasoningCell?.error_t1d ?? null),
+            )}
+          >
+            {formatPct(selectedReasoningCell?.error_t1d ?? null)}
+          </span>
+        </div>
+      </div>
+      <div class="space-y-2">
+        <h4 class="text-sm font-semibold">Agent Reasoning</h4>
+        <div
+          class="text-sm text-foreground leading-relaxed whitespace-pre-wrap max-h-60 overflow-y-auto border rounded-md p-3 bg-muted/5"
+        >
+          {selectedReasoningCell?.reasoning ||
+            'No reasoning provided for this prediction.'}
+        </div>
+      </div>
+    </div>
+  </Dialog.Content>
+</Dialog.Root>
