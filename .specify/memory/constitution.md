@@ -1,6 +1,6 @@
 <!--
 Sync Impact Report:
-- Version change: 1.2.1 -> 1.2.2
+- Version change: 1.2.2 -> 1.2.3
 - List of modified principles:
     - [PRINCIPLE_1_NAME] -> Data Integrity (Temporal Precision)
     - [PRINCIPLE_2_NAME] -> LLM Resilience
@@ -9,7 +9,7 @@ Sync Impact Report:
     - [PRINCIPLE_5_NAME] -> Define Errors Out of Existence
     - [PRINCIPLE_6_NAME] -> Reproducibility
     - [PRINCIPLE_7_NAME] -> End-to-End Verification (Added)
-- Added sections: Technology Stack, Development Workflow
+- Added sections: Version Control (Autonomous Commits)
 - Removed sections: N/A
 - Templates requiring updates:
     - .specify/templates/plan-template.md
@@ -19,6 +19,7 @@ Sync Impact Report:
 - Amendments:
     - 1.2.1: Removed OpenAI, switched to OpenRouter-only for simplicity.
     - 1.2.2: Added requirement to always verify new logic works end-to-end to prevent silent integration failures.
+    - 1.2.3: Added rule that AI/LLM agent can commit and push code periodically.
 -->
 
 # BSA Chart Earnings Benchmark Constitution
@@ -91,8 +92,12 @@ Always manually test or verify that newly added logic is working end-to-end to a
 - **Ousterhout Style**: Comments should explain "why" (the non-obvious) rather than "what".
 - **Deep Interfaces**: Prioritize simple, powerful APIs over many small, shallow ones.
 
+### Version Control
+
+- **Autonomous Commits**: The AI/LLM agent is permitted and encouraged to proactively commit and push code to the repository from time to time, acting as an autonomous pair programmer.
+
 ## Governance
 
 This constitution supersedes all other informal practices. Amendments require a version bump and a Sync Impact Report update.
 
-**Version**: 1.2.2 | **Ratified**: 2026-03-01 | **Last Amended**: 2026-03-03
+**Version**: 1.2.3 | **Ratified**: 2026-03-01 | **Last Amended**: 2026-03-08
