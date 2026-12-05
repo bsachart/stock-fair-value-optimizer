@@ -1,22 +1,32 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Arg, ArgAction, Command};
+use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde::Serialize;
 
 use fairvalue::dcf::{
-    Assumptions, CompanyBaseline, DEFAULT_DISCOUNT_RATE, DEFAULT_FCF_CONVERSION, SensitivityAxis,
-    SensitivityGrid, Valuation, YearAssumption, evaluate, sensitivity_grid,
+    Assumptions, CompanyBaseline, DEFAULT_DISCOUNT_RATE, DEFAULT_FCF_CONVERSION, SensitivityGrid,
+    Valuation, YearAssumption, default_sensitivity, evaluate,
 };
+use fairvalue::edgar::{CompanySnapshot, fetch_snapshot};
+use fairvalue::server::{AppState, UpdateAnalysisRequest, build_router};
+use fairvalue::store::{Store, TickerAnalysis};
+
+const DEFAULT_DB_PATH: &str = "data/fairvalue.db";
+const DEFAULT_STATIC_DIR: &str = "frontend/dist";
 
 #[derive(Serialize)]
-struct CliOutput {
+struct DcfCliOutput {
     ticker: String,
     valuation: Valuation,
     sensitivity: SensitivityGrid,
 }
 
-fn main() -> ExitCode {
-    match run() {
+#[tokio::main]
+async fn main() -> ExitCode {
+    let _ = dotenvy::dotenv();
+    match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("error: {msg}");
@@ -27,7 +37,18 @@ fn main() -> ExitCode {
 
 fn build_cli() -> Command {
     Command::new("fairvalue")
-        .about("Compute deterministic equity DCF fair value over an N-year horizon")
+        .about("US equity DCF fair-value CLI, SEC EDGAR fetcher, and local web UI server")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommand(build_dcf_cmd())
+        .subcommand(build_fetch_cmd())
+        .subcommand(build_import_analysis_cmd())
+        .subcommand(build_serve_cmd())
+}
+
+fn build_dcf_cmd() -> Command {
+    Command::new("dcf")
+        .about("Compute deterministic equity DCF fair value from explicit numbers")
         .arg(
             Arg::new("ticker")
                 .long("ticker")
@@ -107,9 +128,82 @@ fn build_cli() -> Command {
         )
 }
 
-fn run() -> Result<(), String> {
-    let matches = build_cli().get_matches();
+fn build_fetch_cmd() -> Command {
+    Command::new("fetch")
+        .about("Fetch SEC EDGAR fundamentals and Yahoo Finance price, and save to SQLite")
+        .arg(
+            Arg::new("ticker")
+                .required(true)
+                .help("US stock ticker (for example, AAPL)"),
+        )
+        .arg(
+            Arg::new("db")
+                .long("db")
+                .default_value(DEFAULT_DB_PATH)
+                .help("Path to SQLite database"),
+        )
+        .arg(
+            Arg::new("json")
+                .long("json")
+                .action(ArgAction::SetTrue)
+                .help("Print the fetched snapshot as JSON"),
+        )
+}
 
+fn build_import_analysis_cmd() -> Command {
+    Command::new("import-analysis")
+        .about("Import prefilled assumptions and tailwinds/headwinds JSON for a fetched ticker")
+        .arg(Arg::new("ticker").required(true).help("US stock ticker"))
+        .arg(
+            Arg::new("file")
+                .long("file")
+                .required(true)
+                .help("Path to JSON file matching UpdateAnalysisRequest"),
+        )
+        .arg(
+            Arg::new("db")
+                .long("db")
+                .default_value(DEFAULT_DB_PATH)
+                .help("Path to SQLite database"),
+        )
+}
+
+fn build_serve_cmd() -> Command {
+    Command::new("serve")
+        .about("Start the local Axum JSON API and Svelte UI server")
+        .arg(
+            Arg::new("port")
+                .long("port")
+                .default_value("3000")
+                .value_parser(clap::value_parser!(u16))
+                .help("TCP port to listen on"),
+        )
+        .arg(
+            Arg::new("db")
+                .long("db")
+                .default_value(DEFAULT_DB_PATH)
+                .help("Path to SQLite database"),
+        )
+        .arg(
+            Arg::new("static_dir")
+                .long("static-dir")
+                .default_value(DEFAULT_STATIC_DIR)
+                .help("Directory containing compiled Svelte static assets"),
+        )
+}
+
+async fn run() -> Result<(), String> {
+    let matches = build_cli().get_matches();
+    match matches.subcommand() {
+        Some(("dcf", sub)) => run_dcf(sub),
+        Some(("fetch", sub)) => run_fetch(sub).await,
+        Some(("import-analysis", sub)) => run_import_analysis(sub),
+        Some(("serve", sub)) => run_serve(sub).await,
+        _ => Err("unknown subcommand".to_string()),
+    }
+}
+
+fn run_dcf(matches: &ArgMatches) -> Result<(), String> {
     let ticker = matches
         .get_one::<String>("ticker")
         .expect("has default")
@@ -146,10 +240,10 @@ fn run() -> Result<(), String> {
     };
 
     let valuation = evaluate(&company, &assumptions).map_err(|e| e.to_string())?;
-    let sensitivity = build_default_sensitivity(&company, &assumptions)?;
+    let sensitivity = default_sensitivity(&company, &assumptions).map_err(|e| e.to_string())?;
 
     if matches.get_flag("json") {
-        let payload = CliOutput {
+        let payload = DcfCliOutput {
             ticker,
             valuation,
             sensitivity,
@@ -157,10 +251,117 @@ fn run() -> Result<(), String> {
         let rendered = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
         println!("{rendered}");
     } else {
-        print_report(&ticker, &valuation, &sensitivity);
+        print_dcf_report(&ticker, &valuation, &sensitivity);
+    }
+    Ok(())
+}
+
+async fn run_fetch(matches: &ArgMatches) -> Result<(), String> {
+    let ticker = matches.get_one::<String>("ticker").expect("required");
+    let db_path = PathBuf::from(matches.get_one::<String>("db").expect("has default"));
+    let user_agent = resolve_sec_user_agent();
+
+    let snapshot = fetch_snapshot(ticker, &user_agent)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let store = Store::open(&db_path).map_err(|e| e.to_string())?;
+    store.save_snapshot(&snapshot).map_err(|e| e.to_string())?;
+    if store
+        .get_analysis(&snapshot.ticker)
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        let default_analysis = TickerAnalysis::default_from_snapshot(&snapshot, 5);
+        store
+            .save_analysis(&default_analysis)
+            .map_err(|e| e.to_string())?;
     }
 
+    if matches.get_flag("json") {
+        let rendered = serde_json::to_string_pretty(&snapshot).map_err(|e| e.to_string())?;
+        println!("{rendered}");
+    } else {
+        print_snapshot_summary(&snapshot);
+    }
     Ok(())
+}
+
+fn run_import_analysis(matches: &ArgMatches) -> Result<(), String> {
+    let ticker = matches
+        .get_one::<String>("ticker")
+        .expect("required")
+        .trim()
+        .to_uppercase();
+    let file_path = PathBuf::from(matches.get_one::<String>("file").expect("required"));
+    let db_path = PathBuf::from(matches.get_one::<String>("db").expect("has default"));
+
+    let raw = std::fs::read_to_string(&file_path)
+        .map_err(|e| format!("failed to read `{}`: {e}", file_path.display()))?;
+    let req: UpdateAnalysisRequest =
+        serde_json::from_str(&raw).map_err(|e| format!("invalid analysis JSON: {e}"))?;
+
+    let store = Store::open(&db_path).map_err(|e| e.to_string())?;
+    let snapshot = store
+        .get_snapshot(&ticker)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("ticker `{ticker}` not found in DB; run `fairvalue fetch {ticker}` first"))?;
+
+    let valuation = evaluate(&snapshot.baseline(), &req.assumptions).map_err(|e| e.to_string())?;
+    let analysis = TickerAnalysis {
+        ticker: snapshot.ticker.clone(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
+        source: req.source,
+        assumptions: req.assumptions,
+        prefilled_assumptions: req.prefilled_assumptions,
+        sales_growth_notes: req.sales_growth_notes,
+        npm_notes: req.npm_notes,
+        exit_multiple_notes: req.exit_multiple_notes,
+        market_pricing_summary: req.market_pricing_summary,
+    };
+    store.save_analysis(&analysis).map_err(|e| e.to_string())?;
+
+    println!(
+        "Saved analysis for {} (source: {}) -> Fair Value: {:.2} vs Price: {:.2} ({:+.1}%)",
+        snapshot.ticker,
+        analysis.source,
+        valuation.fair_value_per_share,
+        valuation.current_price,
+        valuation.upside_pct * 100.0
+    );
+    Ok(())
+}
+
+async fn run_serve(matches: &ArgMatches) -> Result<(), String> {
+    let port = *matches.get_one::<u16>("port").expect("has default");
+    let db_path = PathBuf::from(matches.get_one::<String>("db").expect("has default"));
+    let static_dir = PathBuf::from(matches.get_one::<String>("static_dir").expect("has default"));
+    let user_agent = resolve_sec_user_agent();
+
+    let store = Store::open(&db_path).map_err(|e| e.to_string())?;
+    let state = AppState::new(store, user_agent);
+    let app = build_router(state, Some(static_dir.clone()));
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| format!("failed to bind {addr}: {e}"))?;
+
+    println!(
+        "fairvalue listening on http://{addr} (db: {}, static: {})",
+        db_path.display(),
+        static_dir.display()
+    );
+    axum::serve(listener, app)
+        .await
+        .map_err(|e| format!("server error: {e}"))
+}
+
+fn resolve_sec_user_agent() -> String {
+    std::env::var("SEC_USER_AGENT")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "FairValueApp dev@example.com".to_string())
 }
 
 fn parse_schedule(flag: &str, raw: &str) -> Result<Vec<f64>, String> {
@@ -180,7 +381,6 @@ fn parse_schedule(flag: &str, raw: &str) -> Result<Vec<f64>, String> {
     Ok(values)
 }
 
-/// Resolve scalar or per-year schedules into paired `YearAssumption` entries.
 fn build_year_schedule(
     growths: &[f64],
     margins: &[f64],
@@ -205,68 +405,78 @@ fn build_year_schedule(
             "--years={n} conflicts with schedule length {inferred}"
         ));
     }
-
     if inferred == 0 {
         return Err("--years must be at least 1".to_string());
     }
 
     let mut out = Vec::with_capacity(inferred);
     for i in 0..inferred {
-        let sales_growth = if growths.len() == 1 {
-            growths[0]
-        } else {
-            growths[i]
-        };
-        let net_profit_margin = if margins.len() == 1 {
-            margins[0]
-        } else {
-            margins[i]
-        };
         out.push(YearAssumption {
-            sales_growth,
-            net_profit_margin,
+            sales_growth: if growths.len() == 1 {
+                growths[0]
+            } else {
+                growths[i]
+            },
+            net_profit_margin: if margins.len() == 1 {
+                margins[0]
+            } else {
+                margins[i]
+            },
         });
     }
     Ok(out)
 }
 
-/// Build a 5x5 grid centered on the user's average sales growth (+/- 2% steps)
-/// and exit multiple (+/- 2x steps, clamped >= 1x).
-fn build_default_sensitivity(
-    company: &CompanyBaseline,
-    assumptions: &Assumptions,
-) -> Result<SensitivityGrid, String> {
-    let avg_growth = assumptions.years.iter().map(|y| y.sales_growth).sum::<f64>()
-        / assumptions.years.len() as f64;
-    let growth_steps: Vec<f64> = [-0.04, -0.02, 0.0, 0.02, 0.04]
-        .iter()
-        .map(|delta| (avg_growth + delta).max(-0.90))
-        .collect();
-
-    let base_mult = assumptions.exit_multiple;
-    let mult_step = (base_mult * 0.15).max(1.0).round();
-    let multiple_steps: Vec<f64> = [-2.0, -1.0, 0.0, 1.0, 2.0]
-        .iter()
-        .map(|k| (base_mult + k * mult_step).max(0.0))
-        .collect();
-
-    sensitivity_grid(
-        company,
-        assumptions,
-        SensitivityAxis::SalesGrowth,
-        &growth_steps,
-        SensitivityAxis::ExitMultiple,
-        &multiple_steps,
-    )
-    .map_err(|e| e.to_string())
+fn print_snapshot_summary(snap: &CompanySnapshot) {
+    println!("=== {} ({}) | CIK {} ===", snap.ticker, snap.company_name, snap.cik);
+    println!(
+        "Price: {:.2} {}  |  Diluted Shares: {:.1}M  |  Market Cap: ${:.0}M",
+        snap.current_price, snap.currency, snap.diluted_shares_m, snap.market_cap_m
+    );
+    println!(
+        "Latest Sales: ${:.0}M  |  NPM: {:.1}%  |  Median FCF/NI: {:.0}%  |  P/E: {}",
+        snap.current_sales_m,
+        snap.latest_npm * 100.0,
+        snap.median_fcf_conversion * 100.0,
+        snap.current_pe
+            .map(|pe| format!("{pe:.1}x"))
+            .unwrap_or_else(|| "N/A".to_string())
+    );
+    if let Some(cagr) = snap.historical_sales_cagr {
+        println!("Historical Sales CAGR: {:+.1}%", cagr * 100.0);
+    }
+    if let Some(filing) = &snap.latest_10k {
+        println!("Latest 10-K ({}): {}", filing.filing_date, filing.url);
+    }
+    println!("\nAnnual History ($M):");
+    println!(
+        "{:>6} {:>12} {:>12} {:>8} {:>12} {:>8}",
+        "FY", "Sales", "Net Inc", "NPM", "FCF", "FCF/NI"
+    );
+    for yr in &snap.annual_history {
+        let fcf_str = yr
+            .fcf_m
+            .map(|v| format!("{v:.0}"))
+            .unwrap_or_else(|| "N/A".to_string());
+        let conv_str = yr
+            .fcf_conversion
+            .map(|v| format!("{:.0}%", v * 100.0))
+            .unwrap_or_else(|| "N/A".to_string());
+        println!(
+            "{:>6} {:>12.0} {:>12.0} {:>7.1}% {:>12} {:>8}",
+            yr.fiscal_year,
+            yr.sales_m,
+            yr.net_income_m,
+            yr.net_profit_margin * 100.0,
+            fcf_str,
+            conv_str
+        );
+    }
 }
 
-fn print_report(ticker: &str, val: &Valuation, grid: &SensitivityGrid) {
+fn print_dcf_report(ticker: &str, val: &Valuation, grid: &SensitivityGrid) {
     println!("=== {ticker} | {}-Year Equity DCF ===", val.horizon);
-    println!(
-        "Current Price:          {:>10.2}",
-        val.current_price
-    );
+    println!("Current Price:          {:>10.2}", val.current_price);
     println!(
         "Fair Value / Share:     {:>10.2}  ({:+.1}% vs current)",
         val.fair_value_per_share,
@@ -285,11 +495,15 @@ fn print_report(ticker: &str, val: &Valuation, grid: &SensitivityGrid) {
         None => println!("Implied IRR at Price:          N/A"),
     }
     match val.market_implied_sales_cagr {
-        Some(cagr) => println!("Market-Implied CAGR:    {:>9.1}%  (sales/yr priced in)", cagr * 100.0),
+        Some(cagr) => println!(
+            "Market-Implied CAGR:    {:>9.1}%  (sales/yr priced in)",
+            cagr * 100.0
+        ),
         None => println!("Market-Implied CAGR:           N/A"),
     }
 
-    println!("\nProjections (discount={:.1}%, FCF/NI={:.0}%, exit P/E={:.1}x):",
+    println!(
+        "\nProjections (discount={:.1}%, FCF/NI={:.0}%, exit P/E={:.1}x):",
         val.discount_rate * 100.0,
         val.fcf_conversion * 100.0,
         val.exit_multiple
