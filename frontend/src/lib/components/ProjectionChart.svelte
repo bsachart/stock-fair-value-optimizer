@@ -25,20 +25,30 @@
 
   const cur = $derived(snapshot.currency);
 
-  const points = $derived<BarPoint[]>([
-    ...snapshot.annual_history.slice(-5).map((h) => ({
+  const points = $derived.by<BarPoint[]>(() => {
+    const hist = snapshot.annual_history.slice(-5).map((h) => ({
       label: String(h.fiscal_year),
       sales: h.sales_m,
       fcf: h.fcf_m,
       projected: false,
-    })),
-    ...valuation.projections.map((p) => ({
+    }));
+    const lastHistYear = snapshot.annual_history.at(-1)?.fiscal_year ?? 0;
+    if (snapshot.baseline_period === 'TTM' && lastHistYear < baseYear) {
+      hist.push({
+        label: 'TTM',
+        sales: snapshot.current_sales_m,
+        fcf: snapshot.latest_fcf_m,
+        projected: false,
+      });
+    }
+    const proj = valuation.projections.map((p) => ({
       label: String(baseYear + p.year),
       sales: p.sales,
       fcf: p.fcf,
       projected: true,
-    })),
-  ]);
+    }));
+    return [...hist, ...proj];
+  });
 
   const maxPos = $derived(
     Math.max(1, ...points.flatMap((p) => [p.sales, p.fcf !== null ? Math.max(0, p.fcf) : 0]))
