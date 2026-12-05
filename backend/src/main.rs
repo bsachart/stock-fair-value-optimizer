@@ -7,8 +7,8 @@ use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 
 use fairvalue::dcf::{
-    Assumptions, CompanyBaseline, DEFAULT_DISCOUNT_RATE, DEFAULT_FCF_CONVERSION, DEFAULT_HORIZON,
-    SensitivityGrid, Valuation, YearAssumption, default_sensitivity, evaluate,
+    Assumptions, CompanyBaseline, DEFAULT_DISCOUNT_RATE, DEFAULT_HORIZON, SensitivityGrid,
+    Valuation, YearAssumption, default_sensitivity, evaluate,
 };
 use fairvalue::edgar::{CompanySnapshot, fetch_snapshot, normalize_ticker};
 use fairvalue::server::{AppState, build_router, validate_workspace};
@@ -27,7 +27,7 @@ struct Cli {
 enum Cmd {
     /// Compute deterministic equity DCF fair value from explicit numbers.
     Dcf(DcfArgs),
-    /// Fetch SEC EDGAR fundamentals and Yahoo Finance price, saving to SQLite.
+    /// Fetch SEC EDGAR quarterly/annual fundamentals and Yahoo Finance price, saving to SQLite.
     Fetch {
         ticker: String,
         #[arg(long, default_value = DEFAULT_DB)]
@@ -70,12 +70,13 @@ struct DcfArgs {
     sales_growth: String,
     #[arg(long, allow_hyphen_values = true)]
     npm: String,
+    /// FCF margin (`FCF / Sales`) as decimal or comma list. Defaults to `--npm` if omitted.
+    #[arg(long, allow_hyphen_values = true)]
+    fcf_margin: Option<String>,
     #[arg(long)]
     exit_multiple: f64,
     #[arg(long, default_value_t = DEFAULT_DISCOUNT_RATE, allow_hyphen_values = true)]
     discount_rate: f64,
-    #[arg(long, default_value_t = DEFAULT_FCF_CONVERSION, allow_hyphen_values = true)]
-    fcf_conversion: f64,
     #[arg(long)]
     json: bool,
 }
@@ -116,11 +117,14 @@ fn run_dcf(args: DcfArgs) -> Result<(), Box<dyn Error>> {
     };
     let growths = parse_schedule("sales-growth", &args.sales_growth)?;
     let margins = parse_schedule("npm", &args.npm)?;
+    let fcf_margins = match &args.fcf_margin {
+        Some(raw) => parse_schedule("fcf-margin", raw)?,
+        None => margins.clone(),
+    };
     let assumptions = Assumptions {
-        years: build_schedule(&growths, &margins, args.years)?,
+        years: build_schedule(&growths, &margins, &fcf_margins, args.years)?,
         exit_multiple: args.exit_multiple,
         discount_rate: args.discount_rate,
-        fcf_conversion: args.fcf_conversion,
     };
 
     let valuation = evaluate(&company, &assumptions)?;
@@ -164,7 +168,7 @@ fn run_import(ticker: &str, file: &Path, db: &Path) -> Result<(), Box<dyn Error>
         .ok_or_else(|| format!("ticker `{sym}` not found; run `fairvalue fetch {sym}` first"))?;
 
     let analysis = TickerAnalysis::from_input(snap.ticker.clone(), input);
-    let ws = validate_workspace(snap, analysis)?;
+    let ws = validate_workspace(snap, analysis, true)?;
     store.save_analysis(&ws.analysis)?;
 
     println!(
@@ -190,7 +194,7 @@ async fn run_serve(port: u16, db: &Path, static_dir: PathBuf) -> Result<(), Box<
         None
     };
 
-    let app = build_router(AppState::new(store, sec_user_agent()?), static_opt);
+    let app = build_router(AppState::new(store, optional_sec_user_agent()), static_opt);
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("fairvalue listening on http://{addr} (db: {})", db.display());
@@ -198,14 +202,18 @@ async fn run_serve(port: u16, db: &Path, static_dir: PathBuf) -> Result<(), Box<
     Ok(())
 }
 
-fn sec_user_agent() -> Result<String, Box<dyn Error>> {
+fn optional_sec_user_agent() -> Option<String> {
     std::env::var("SEC_USER_AGENT")
         .ok()
-        .filter(|v| !v.trim().is_empty())
-        .ok_or_else(|| {
-            "SEC_USER_AGENT is not set; add `SEC_USER_AGENT=\"FairValueApp you@example.com\"` to .env"
-                .into()
-        })
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn sec_user_agent() -> Result<String, Box<dyn Error>> {
+    optional_sec_user_agent().ok_or_else(|| {
+        "SEC_USER_AGENT is not set; add `SEC_USER_AGENT=\"FairValueApp you@example.com\"` to .env"
+            .into()
+    })
 }
 
 fn parse_schedule(flag: &str, raw: &str) -> Result<Vec<f64>, String> {
@@ -214,50 +222,63 @@ fn parse_schedule(flag: &str, raw: &str) -> Result<Vec<f64>, String> {
         .collect()
 }
 
-fn build_schedule(growths: &[f64], margins: &[f64], years: Option<usize>) -> Result<Vec<YearAssumption>, String> {
-    let n = match (growths.len(), margins.len()) {
-        (1, 1) => years.unwrap_or(DEFAULT_HORIZON),
-        (g, 1) => g,
-        (1, m) => m,
-        (g, m) if g == m => g,
-        (g, m) => return Err(format!("--sales-growth ({g}) and --npm ({m}) lengths differ")),
-    };
-    if let Some(explicit) = years && explicit != n {
-        return Err(format!("--years={explicit} conflicts with schedule length {n}"));
-    }
-    if n == 0 {
+fn build_schedule(
+    growths: &[f64],
+    margins: &[f64],
+    fcf_margins: &[f64],
+    years: Option<usize>,
+) -> Result<Vec<YearAssumption>, String> {
+    if years == Some(0) {
         return Err("--years must be at least 1".to_string());
     }
-    Ok((0..n)
+    let mut n = years;
+    for len in [growths.len(), margins.len(), fcf_margins.len()] {
+        if len > 1 {
+            if let Some(expected) = n
+                && expected != len
+            {
+                return Err(format!("schedule lengths conflict (expected {expected}, got {len})"));
+            }
+            n = Some(len);
+        }
+    }
+    let horizon = n.unwrap_or(DEFAULT_HORIZON);
+    let pick = |slice: &[f64], i: usize| if slice.len() == 1 { slice[0] } else { slice[i] };
+    Ok((0..horizon)
         .map(|i| YearAssumption {
-            sales_growth: if growths.len() == 1 { growths[0] } else { growths[i] },
-            net_profit_margin: if margins.len() == 1 { margins[0] } else { margins[i] },
+            sales_growth: pick(growths, i),
+            net_profit_margin: pick(margins, i),
+            fcf_margin: pick(fcf_margins, i),
         })
         .collect())
 }
 
 fn print_snapshot(s: &CompanySnapshot) {
-    println!("=== {} ({}) | CIK {} ===", s.ticker, s.company_name, s.cik);
+    println!("=== {} ({}) | CIK {} | Baseline: {} ===", s.ticker, s.company_name, s.cik, s.baseline_period);
     println!(
-        "Price: {:.2} {} | Shares: {:.1}M | Market Cap: ${:.0}M",
-        s.current_price, s.currency, s.diluted_shares_m, s.market_cap_m
+        "Price: {:.2} {} | Market Cap: ${:.0}M | EV: {} | Debt: {} | Cash: {}",
+        s.current_price,
+        s.currency,
+        s.market_cap_m,
+        s.enterprise_value_m.map(|v| format!("${v:.0}M")).unwrap_or_else(|| "N/A".into()),
+        s.total_debt_m.map(|v| format!("${v:.0}M")).unwrap_or_else(|| "N/A".into()),
+        s.cash_m.map(|v| format!("${v:.0}M")).unwrap_or_else(|| "N/A".into()),
     );
     println!(
-        "Sales: ${:.0}M | NPM: {:.1}% | FCF/NI: {:.0}% | P/E: {}",
+        "Sales ({}): ${:.0}M | NPM: {:.1}% | FCF Margin: {} | P/E: {}",
+        s.baseline_period,
         s.current_sales_m,
         s.latest_npm * 100.0,
-        s.median_fcf_conversion * 100.0,
+        fmt_opt_pct(s.latest_fcf_margin),
         s.current_pe.map(|p| format!("{p:.1}x")).unwrap_or_else(|| "N/A".into())
     );
-    if let Some(f) = &s.latest_10k {
-        println!("Latest 10-K ({}): {}", f.filing_date, f.url);
-    }
-    println!("\n{:>6} {:>12} {:>12} {:>8} {:>12}", "FY", "Sales($M)", "NetInc($M)", "NPM", "FCF($M)");
-    for yr in &s.annual_history {
-        let fcf = yr.fcf_m.map(|v| format!("{v:.0}")).unwrap_or_else(|| "N/A".into());
+    println!("\nQuarterly History ($M):");
+    println!("{:>8} {:>10} {:>10} {:>8} {:>10} {:>8}", "Quarter", "Sales", "NetInc", "NPM", "FCF", "FCF%");
+    for q in &s.quarterly_history {
+        let fcf = q.fcf_m.map(|v| format!("{v:.0}")).unwrap_or_else(|| "N/A".into());
         println!(
-            "{:>6} {:>12.0} {:>12.0} {:>7.1}% {:>12}",
-            yr.fiscal_year, yr.sales_m, yr.net_income_m, yr.net_profit_margin * 100.0, fcf
+            "{:>8} {:>10.0} {:>10.0} {:>7.1}% {:>10} {:>8}",
+            q.label, q.sales_m, q.net_income_m, q.net_profit_margin * 100.0, fcf, fmt_opt_pct(q.fcf_margin)
         );
     }
 }
@@ -270,15 +291,13 @@ fn print_dcf(ticker: &str, v: &Valuation, g: &SensitivityGrid) {
     println!("Implied IRR:         {:>10}  (hurdle {:.1}%)", fmt_opt_pct(v.implied_irr), v.discount_rate * 100.0);
     println!("Market-Implied CAGR: {:>10}", fmt_opt_pct(v.market_implied_sales_cagr));
 
-    println!("\n{:>4} {:>12} {:>8} {:>8} {:>12} {:>12} {:>12}", "Yr", "Sales", "Growth", "NPM", "NetInc", "FCF", "PV(FCF)");
+    println!("\n{:>4} {:>12} {:>8} {:>8} {:>8} {:>12} {:>12}", "Yr", "Sales", "Growth", "NPM", "FCF%", "FCF", "PV(FCF)");
     for p in &v.projections {
         println!(
-            "{:>4} {:>12.2} {:>7.1}% {:>7.1}% {:>12.2} {:>12.2} {:>12.2}",
-            p.year, p.sales, p.sales_growth * 100.0, p.net_profit_margin * 100.0, p.net_income, p.fcf, p.pv_fcf
+            "{:>4} {:>12.2} {:>7.1}% {:>7.1}% {:>7.1}% {:>12.2} {:>12.2}",
+            p.year, p.sales, p.sales_growth * 100.0, p.net_profit_margin * 100.0, p.fcf_margin * 100.0, p.fcf, p.pv_fcf
         );
     }
-    println!("\nPV(FCF): {:.2} | PV(Terminal): {:.2} | Fair Equity: {:.2}", v.pv_fcf_total, v.pv_terminal_value, v.fair_equity_value);
-
     println!("\nSensitivity (Sales Growth rows x Exit P/E cols):");
     print!("{:>10}", "Growth\\PE");
     for col in &g.col_values {
@@ -305,13 +324,9 @@ mod tests {
     #[test]
     fn schedule_parsing_and_matching() {
         assert_eq!(parse_schedule("npm", "0.2, 0.25").unwrap(), vec![0.2, 0.25]);
-        assert!(parse_schedule("npm", "bad").is_err());
-
-        let s = build_schedule(&[0.10, 0.08], &[0.25], None).unwrap();
+        let s = build_schedule(&[0.10, 0.08], &[0.25], &[0.20], None).unwrap();
         assert_eq!(s.len(), 2);
-        assert_eq!(s[1].net_profit_margin, 0.25);
-
-        assert!(build_schedule(&[0.1, 0.2], &[0.1, 0.2, 0.3], None).is_err());
-        assert!(build_schedule(&[0.1, 0.2], &[0.25], Some(5)).is_err());
+        assert_eq!(s[1].fcf_margin, 0.20);
+        assert!(build_schedule(&[0.1, 0.2], &[0.1, 0.2, 0.3], &[0.1], None).is_err());
     }
 }

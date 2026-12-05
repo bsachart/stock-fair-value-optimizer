@@ -9,8 +9,4 @@ years: Array<YearAssumption>,
 /**
  * Year-`N` P/E multiple applied to projected Year-`N` Net Income.
  */
-exit_multiple: number, discount_rate: number, 
-/**
- * `FCF / Net Income` ratio applied to projected annual Net Income.
- */
-fcf_conversion: number, };
+exit_multiple: number, discount_rate: number, };

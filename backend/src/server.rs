@@ -23,11 +23,11 @@ use crate::store::{AnalysisInput, Store, StoreError, TickerAnalysis};
 #[derive(Clone)]
 pub struct AppState {
     store: Arc<Store>,
-    sec_user_agent: String,
+    sec_user_agent: Option<String>,
 }
 
 impl AppState {
-    pub fn new(store: Store, sec_user_agent: String) -> Self {
+    pub fn new(store: Store, sec_user_agent: Option<String>) -> Self {
         Self {
             store: Arc::new(store),
             sec_user_agent,
@@ -120,13 +120,16 @@ impl From<EdgarError> for ApiError {
     }
 }
 
-/// Validate both active and optional prefilled assumptions against `snapshot` before saving.
+/// Validate active assumptions (and optional prefilled assumptions on write paths).
 pub fn validate_workspace(
     snapshot: CompanySnapshot,
     analysis: TickerAnalysis,
+    validate_prefill: bool,
 ) -> Result<TickerWorkspace, DcfError> {
     let baseline = snapshot.baseline();
-    if let Some(prefilled) = &analysis.input.prefilled_assumptions {
+    if validate_prefill
+        && let Some(prefilled) = &analysis.input.prefilled_assumptions
+    {
         evaluate(&baseline, prefilled)?;
         default_sensitivity(&baseline, prefilled)?;
     }
@@ -222,14 +225,21 @@ async fn fetch_ticker(
     State(state): State<AppState>,
     Path(ticker): Path<String>,
 ) -> Result<Json<TickerWorkspace>, ApiError> {
-    let snapshot = fetch_snapshot(&ticker, &state.sec_user_agent).await?;
+    let ua = state
+        .sec_user_agent
+        .as_deref()
+        .ok_or(EdgarError::MissingUserAgent)?;
+    let snapshot = fetch_snapshot(&ticker, ua).await?;
     let store = Arc::clone(&state.store);
     let ws = run_blocking(move || {
         store.save_snapshot(&snapshot)?;
         let default = TickerAnalysis::default_from_snapshot(&snapshot, DEFAULT_HORIZON);
         store.insert_analysis_if_absent(&default)?;
         let analysis = store.get_analysis(&snapshot.ticker)?.unwrap_or(default);
-        Ok(validate_workspace(snapshot, analysis)?)
+        validate_workspace(snapshot, analysis, false).map_err(|e| {
+            eprintln!("stored analysis valuation failed after fetch: {e}");
+            ApiError::Internal("stored analysis failed valuation".to_string())
+        })
     })
     .await?;
     Ok(Json(ws))
@@ -245,11 +255,10 @@ async fn get_ticker(
         let snapshot = store
             .get_snapshot(&sym)?
             .ok_or_else(|| ApiError::NotFound(format!("ticker `{sym}` has not been fetched yet")))?;
-        // Pure read: compute default in memory if absent without mutating SQLite.
         let analysis = store
             .get_analysis(&sym)?
             .unwrap_or_else(|| TickerAnalysis::default_from_snapshot(&snapshot, DEFAULT_HORIZON));
-        validate_workspace(snapshot, analysis).map_err(|e| {
+        validate_workspace(snapshot, analysis, false).map_err(|e| {
             eprintln!("corrupt stored analysis for {sym}: {e}");
             ApiError::Internal("stored analysis failed valuation".to_string())
         })
@@ -273,7 +282,7 @@ async fn update_analysis(
             .get_snapshot(&sym)?
             .ok_or_else(|| ApiError::NotFound(format!("ticker `{sym}` has not been fetched yet")))?;
         let analysis = TickerAnalysis::from_input(snapshot.ticker.clone(), input);
-        let workspace = validate_workspace(snapshot, analysis)?;
+        let workspace = validate_workspace(snapshot, analysis, true)?;
         store.save_analysis(&workspace.analysis)?;
         Ok(workspace)
     })
@@ -320,37 +329,41 @@ mod tests {
             cik: "0000320193".into(),
             currency: "USD".into(),
             fetched_at: "2026-12-05T12:00:00Z".into(),
+            baseline_period: "TTM".into(),
             current_price: 225.0,
             diluted_shares_m: 15_400.0,
             market_cap_m: 225.0 * 15_400.0,
             current_sales_m: 391_000.0,
             latest_net_income_m: 93_736.0,
             latest_npm: 93_736.0 / 391_000.0,
-            median_fcf_conversion: 1.05,
+            latest_fcf_m: Some(108_807.0),
+            latest_fcf_margin: Some(108_807.0 / 391_000.0),
+            median_fcf_margin: 0.27,
             historical_sales_cagr: Some(0.06),
             current_pe: Some(36.9),
             cash_m: None,
             total_debt_m: None,
             net_cash_m: None,
+            enterprise_value_m: None,
+            balance_sheet_date: None,
             latest_10k: None,
             annual_history: vec![],
+            quarterly_history: vec![],
         };
         store.save_snapshot(&snap).unwrap();
 
-        let state = AppState::new(store, "FairValueTest test@example.com".into());
+        let state = AppState::new(store, Some("FairValueTest test@example.com".into()));
         let ws = get_ticker(State(state.clone()), Path("aapl".into())).await.unwrap().0;
         assert_eq!(ws.analysis.input.assumptions.horizon(), 5);
-        // GET must remain read-only and not write an analysis row.
         assert!(state.store.get_analysis("AAPL").unwrap().is_none());
 
-        // Reject invalid prefilled_assumptions.
         let bad_prefill = update_analysis(
             State(state.clone()),
             Path("AAPL".into()),
             Json(AnalysisInput {
                 source: "human".into(),
-                assumptions: Assumptions::uniform(5, 0.08, 0.26, 22.0),
-                prefilled_assumptions: Some(Assumptions::uniform(0, 0.08, 0.26, 22.0)),
+                assumptions: Assumptions::uniform(5, 0.08, 0.26, 0.25, 22.0),
+                prefilled_assumptions: Some(Assumptions::uniform(0, 0.08, 0.26, 0.25, 22.0)),
                 sales_growth_notes: DriverNotes::default(),
                 npm_notes: DriverNotes::default(),
                 exit_multiple_notes: DriverNotes::default(),
@@ -365,7 +378,7 @@ mod tests {
             Path("AAPL".into()),
             Json(AnalysisInput {
                 source: "gemini-antigravity".into(),
-                assumptions: Assumptions::uniform(5, 0.08, 0.26, 22.0).with_fcf_conversion(0.95),
+                assumptions: Assumptions::uniform(5, 0.08, 0.26, 0.247, 22.0),
                 prefilled_assumptions: None,
                 sales_growth_notes: DriverNotes::default(),
                 npm_notes: DriverNotes::default(),

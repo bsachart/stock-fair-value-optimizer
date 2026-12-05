@@ -13,7 +13,9 @@ use thiserror::Error;
 use ts_rs::TS;
 
 use crate::dcf::{Assumptions, DEFAULT_DISCOUNT_RATE};
-use crate::edgar::CompanySnapshot;
+use crate::edgar::{CompanySnapshot, normalize_ticker};
+
+const SCHEMA_VERSION: i32 = 2;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -59,15 +61,14 @@ impl TickerAnalysis {
             3,
         );
         let npm = round_to(snapshot.latest_npm.clamp(-0.50, 0.70), 3);
+        let fcf_margin = round_to(snapshot.median_fcf_margin.clamp(-0.50, 0.70), 3);
         let exit_multiple = round_to(
             snapshot.current_pe.map(|pe| pe.clamp(10.0, 28.0)).unwrap_or(18.0),
             1,
         );
-        let fcf_conv = round_to(snapshot.median_fcf_conversion.clamp(0.25, 1.50), 2);
 
-        let assumptions = Assumptions::uniform(horizon.max(1), growth, npm, exit_multiple)
-            .with_discount_rate(DEFAULT_DISCOUNT_RATE)
-            .with_fcf_conversion(fcf_conv);
+        let assumptions = Assumptions::uniform(horizon.max(1), growth, npm, fcf_margin, exit_multiple)
+            .with_discount_rate(DEFAULT_DISCOUNT_RATE);
 
         Self::from_input(
             snapshot.ticker.clone(),
@@ -142,6 +143,12 @@ impl Store {
                  FOREIGN KEY (ticker) REFERENCES snapshots(ticker) ON DELETE CASCADE
              );",
         )?;
+        let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < SCHEMA_VERSION {
+            conn.execute_batch(&format!(
+                "DELETE FROM analyses; DELETE FROM snapshots; PRAGMA user_version = {SCHEMA_VERSION};"
+            ))?;
+        }
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -195,7 +202,6 @@ impl Store {
         Ok(())
     }
 
-    /// Insert a default analysis atomically only when none exists, avoiding TOCTOU overwrites.
     pub fn insert_analysis_if_absent(&self, analysis: &TickerAnalysis) -> Result<(), StoreError> {
         let mut normalized = analysis.clone();
         normalized.ticker = key(&analysis.ticker);
@@ -231,7 +237,6 @@ impl Store {
         Ok(rows > 0)
     }
 
-    /// Fetch raw stored rows and drop the SQLite lock before deserializing JSON.
     pub fn list_records(&self) -> Result<Vec<StoredTickerRecord>, StoreError> {
         let raw_rows: Vec<(String, String, Option<String>, String)> = {
             let conn = self.lock()?;
@@ -257,9 +262,9 @@ impl Store {
                     ticker: ticker.clone(),
                     source,
                 })?;
-            let analysis: Option<TickerAnalysis> = analysis_raw
+            let analysis = analysis_raw
                 .map(|s| {
-                    serde_json::from_str(&s).map_err(|source| StoreError::Json {
+                    serde_json::from_str::<TickerAnalysis>(&s).map_err(|source| StoreError::Json {
                         ticker: ticker.clone(),
                         source,
                     })
@@ -276,7 +281,7 @@ impl Store {
 }
 
 fn key(ticker: &str) -> String {
-    ticker.trim().to_uppercase()
+    normalize_ticker(ticker).unwrap_or_else(|_| ticker.trim().to_uppercase().replace('.', "-"))
 }
 
 fn round_to(value: f64, decimals: i32) -> f64 {
@@ -297,20 +302,26 @@ mod tests {
             cik: "0000789019".into(),
             currency: "USD".into(),
             fetched_at: "2026-12-05T12:00:00Z".into(),
+            baseline_period: "TTM".into(),
             current_price: 420.0,
             diluted_shares_m: 7_450.0,
             market_cap_m: 420.0 * 7_450.0,
             current_sales_m: 245_000.0,
             latest_net_income_m: 88_000.0,
             latest_npm: 88_000.0 / 245_000.0,
-            median_fcf_conversion: 0.88,
+            latest_fcf_m: Some(74_000.0),
+            latest_fcf_margin: Some(74_000.0 / 245_000.0),
+            median_fcf_margin: 0.30,
             historical_sales_cagr: Some(0.14),
             current_pe: Some(35.5),
-            cash_m: None,
-            total_debt_m: None,
-            net_cash_m: None,
+            cash_m: Some(75_000.0),
+            total_debt_m: Some(47_000.0),
+            net_cash_m: Some(28_000.0),
+            enterprise_value_m: Some(420.0 * 7_450.0 - 28_000.0),
+            balance_sheet_date: Some("2025-06-30".into()),
             latest_10k: None,
             annual_history: vec![],
+            quarterly_history: vec![],
         };
 
         store.save_snapshot(&snap).unwrap();
@@ -320,7 +331,6 @@ mod tests {
         let mut custom = default.clone();
         custom.input.source = "human".into();
         store.save_analysis(&custom).unwrap();
-        // Second insert_if_absent must not overwrite the human analysis.
         store.insert_analysis_if_absent(&default).unwrap();
         assert_eq!(store.get_analysis("MSFT").unwrap().unwrap().input.source, "human");
         assert_eq!(store.get_snapshot("msft").unwrap().unwrap().ticker, "MSFT");

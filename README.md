@@ -15,22 +15,23 @@ The LLM never performs arithmetic. Rust computes every financial number determin
 
 ### Parameters
 - `N`: Forecast horizon in years (default: `5`).
-- `r`: Discount rate / required annual return (default: `10%`).
-- `FCF conversion`: Ratio of Free Cash Flow to Net Income (`FCF / Net Income`), prefilled from the company's 3-year historical median and editable.
+- `r`: Discount rate / required annual equity return (default: `10%`).
+- Baseline sales start from **TTM** (latest 4 contiguous SEC `10-Q`/`10-K` quarters) when available, falling back to the latest annual `10-K`.
 
-### Three Core Drivers (LLM-Prefilled, Human-Edited)
+### Four Drivers (Prefilled, Auto-Saved on Edit)
 1. **Sales growth (`g_1 .. g_N`)**: Annual revenue growth for each forecast year.
-2. **Net profit margin (`npm_1 .. npm_N`)**: Net income as a percentage of sales for each forecast year.
-3. **Exit multiple (`M`)**: Year-`N` P/E multiple applied to projected Year-`N` Net Income.
+2. **Net profit margin (`npm_1 .. npm_N`)**: Net income as a percentage of sales (drives Year-`N` exit earnings).
+3. **FCF margin (`fcf_1 .. fcf_N`)**: Free Cash Flow as a percentage of sales (decoupled from NPM so capital-intensive companies never divide by near-zero net income).
+4. **Exit multiple (`M`)**: Year-`N` P/E multiple applied to projected Year-`N` Net Income.
 
-### Formulas (Equity-Level DCF)
+### Formulas (Levered-Equity DCF)
 
 For each year `t` from `1` to `N`:
 
 ```text
 Sales_t       = Sales_{t-1} * (1 + g_t)
 NetIncome_t   = Sales_t * npm_t
-FCF_t         = NetIncome_t * FCF_conversion
+FCF_t         = Sales_t * fcf_t
 PV(FCF_t)     = FCF_t / (1 + r)^t
 ```
 
@@ -43,12 +44,12 @@ FairEquityValue    = sum(PV(FCF_1..N)) + PV(TerminalValue)
 FairValuePerShare  = FairEquityValue / DilutedShares
 ```
 
-Because Net Income and Exit P/E are already equity-level (after interest expense), this formula values equity directly without WACC or EV-to-equity adjustments. Current cash, debt, and net cash are displayed alongside for balance-sheet context.
+Because Net Income, levered FCF, and Exit P/E are equity-level, this formula values equity directly at cost of equity `r`. Current Market Cap, Total Debt, Cash & Short-Term Investments, Enterprise Value (`Market Cap + Debt - Cash`), and Implied Fair EV are plotted alongside for leverage context.
 
 ### What the Market Is Pricing (Reverse DCF)
 
 Rust solves deterministically for two market-implied numbers:
-- **Implied Sales CAGR**: The constant annual sales growth rate over `N` years that sets `FairValuePerShare == CurrentPrice` (holding baseline NPM, FCF conversion, exit multiple, and `r` fixed).
+- **Implied Sales CAGR**: The constant annual sales growth rate over `N` years that sets `FairValuePerShare == CurrentPrice` (holding NPM, FCF margin, exit multiple, and `r` fixed).
 - **Implied IRR**: The annualized return earned if you buy at `CurrentPrice` and your projected cash flows and exit value occur.
 
 ## Architecture
@@ -95,7 +96,7 @@ cargo run --manifest-path backend/Cargo.toml -- serve --port 3000
 # Run a standalone DCF calculation from the terminal
 cargo run --manifest-path backend/Cargo.toml -- dcf \
   --ticker AAPL --sales 391000 --shares 15400 --price 225 \
-  --years 5 --sales-growth 0.08 --npm 0.26 --exit-multiple 22 --fcf-conversion 0.95
+  --years 5 --sales-growth 0.08 --npm 0.26 --fcf-margin 0.25 --exit-multiple 22
 
 # Import Gemini/Antigravity prefilled assumptions and tailwinds/headwinds JSON
 cargo run --manifest-path backend/Cargo.toml -- import-analysis AAPL --file analysis.json

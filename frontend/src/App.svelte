@@ -1,70 +1,28 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api } from './lib/api';
+  import CapitalStructureCard from './lib/components/CapitalStructureCard.svelte';
   import DriverCard from './lib/components/DriverCard.svelte';
   import ProjectionChart from './lib/components/ProjectionChart.svelte';
   import SensitivityTable from './lib/components/SensitivityTable.svelte';
-  import { formatMoneyM, formatMultiple, formatPct, formatPrice } from './lib/format';
-  import type { AnalysisInput } from './lib/types/AnalysisInput';
-  import type { Assumptions } from './lib/types/Assumptions';
-  import type { SensitivityGrid } from './lib/types/SensitivityGrid';
-  import type { TickerSummary } from './lib/types/TickerSummary';
-  import type { TickerWorkspace } from './lib/types/TickerWorkspace';
-  import type { Valuation } from './lib/types/Valuation';
+  import {
+    currencySymbol,
+    formatMoneyM,
+    formatMultiple,
+    formatPct,
+    formatPrice,
+    formatTableNum,
+  } from './lib/format';
+  import { avgOf, createWorkspaceStore, isUniformField } from './lib/workspace.svelte';
 
-  let tickers = $state<TickerSummary[]>([]);
-  let workspace = $state<TickerWorkspace | null>(null);
-  let valuation = $state<Valuation | null>(null);
-  let sensitivity = $state<SensitivityGrid | null>(null);
-  let draft = $state<AnalysisInput | null>(null);
+  const store = createWorkspaceStore();
 
   let tickerInput = $state('');
-  let loading = $state(false);
-  let saving = $state(false);
-  let dirty = $state(false);
-  let perYearMode = $state(false);
-  let errorMsg = $state<string | null>(null);
-
-  let evalTimer: ReturnType<typeof setTimeout> | null = null;
-  let evalSeq = 0;
-  let workspaceSeq = 0;
-  let evalController: AbortController | null = null;
-  let loadController: AbortController | null = null;
+  let cadence = $state<'annual' | 'quarterly'>('annual');
 
   onMount(() => {
-    refreshList(true);
-    return () => cancelPending();
+    store.refreshList(true);
+    return () => store.destroy();
   });
-
-  function cancelPending() {
-    if (evalTimer) {
-      clearTimeout(evalTimer);
-      evalTimer = null;
-    }
-    evalSeq++;
-    evalController?.abort();
-    evalController = null;
-    loadController?.abort();
-    loadController = null;
-  }
-
-  function isUniformAssumptions(a: Assumptions): boolean {
-    if (a.years.length <= 1) return true;
-    const first = a.years[0];
-    return a.years.every(
-      (y) => y.sales_growth === first.sales_growth && y.net_profit_margin === first.net_profit_margin
-    );
-  }
-
-  function avgGrowth(a: Assumptions): number {
-    if (a.years.length === 0) return 0;
-    return a.years.reduce((s, y) => s + y.sales_growth, 0) / a.years.length;
-  }
-
-  function avgNpm(a: Assumptions): number {
-    if (a.years.length === 0) return 0;
-    return a.years.reduce((s, y) => s + y.net_profit_margin, 0) / a.years.length;
-  }
 
   function parseFinite(raw: string): number | null {
     if (raw.trim() === '') return null;
@@ -76,195 +34,51 @@
     return /^https?:\/\//i.test(url);
   }
 
-  async function refreshList(autoSelect = false) {
-    try {
-      tickers = await api.listTickers();
-      if (autoSelect && tickers.length > 0 && !workspace) {
-        await openTicker(tickers[0].ticker);
-      }
-    } catch (e) {
-      if (e instanceof DOMException && e.name === 'AbortError') return;
-      errorMsg = e instanceof Error ? e.message : String(e);
-    }
-  }
-
-  function hydrate(ws: TickerWorkspace) {
-    if (evalTimer) {
-      clearTimeout(evalTimer);
-      evalTimer = null;
-    }
-    evalSeq++;
-    evalController?.abort();
-    evalController = null;
-
-    workspace = ws;
-    valuation = ws.valuation;
-    sensitivity = ws.sensitivity;
-    draft = {
-      source: ws.analysis.source,
-      assumptions: structuredClone(ws.analysis.assumptions),
-      prefilled_assumptions: ws.analysis.prefilled_assumptions
-        ? structuredClone(ws.analysis.prefilled_assumptions)
-        : null,
-      sales_growth_notes: structuredClone(ws.analysis.sales_growth_notes),
-      npm_notes: structuredClone(ws.analysis.npm_notes),
-      exit_multiple_notes: structuredClone(ws.analysis.exit_multiple_notes),
-      market_pricing_summary: ws.analysis.market_pricing_summary,
-    };
-    perYearMode = !isUniformAssumptions(ws.analysis.assumptions);
-    dirty = false;
-    errorMsg = null;
-  }
-
-  async function openTicker(ticker: string) {
-    cancelPending();
-    const seq = ++workspaceSeq;
-    const controller = new AbortController();
-    loadController = controller;
-    loading = true;
-    errorMsg = null;
-    try {
-      const ws = await api.getTicker(ticker, controller.signal);
-      if (seq === workspaceSeq) hydrate(ws);
-    } catch (e) {
-      if (e instanceof DOMException && e.name === 'AbortError') return;
-      if (seq === workspaceSeq) errorMsg = e instanceof Error ? e.message : String(e);
-    } finally {
-      if (seq === workspaceSeq) loading = false;
-    }
-  }
-
   async function handleFetch(e: SubmitEvent) {
     e.preventDefault();
-    const sym = tickerInput.trim().toUpperCase();
-    if (!sym) return;
-    cancelPending();
-    const seq = ++workspaceSeq;
-    const controller = new AbortController();
-    loadController = controller;
-    loading = true;
-    errorMsg = null;
-    try {
-      const ws = await api.fetchTicker(sym, controller.signal);
-      if (seq !== workspaceSeq) return;
+    if (await store.fetchTicker(tickerInput)) {
       tickerInput = '';
-      hydrate(ws);
-      await refreshList(false);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      if (seq === workspaceSeq) errorMsg = err instanceof Error ? err.message : String(err);
-    } finally {
-      if (seq === workspaceSeq) loading = false;
     }
   }
 
-  async function handleDelete(ticker: string) {
-    if (saving) return;
-    cancelPending();
-    try {
-      await api.deleteTicker(ticker);
-      if (workspace?.snapshot.ticker === ticker) {
-        workspace = null;
-        valuation = null;
-        sensitivity = null;
-        draft = null;
-      }
-      await refreshList(true);
-    } catch (e) {
-      errorMsg = e instanceof Error ? e.message : String(e);
+  function verdictLabel(upside: number): { text: string; cls: string } {
+    if (upside >= 0.15) return { text: 'Undervalued', cls: 'badge-up' };
+    if (upside <= -0.15) return { text: 'Overvalued', cls: 'badge-down' };
+    return { text: 'Near Fair Value', cls: 'badge-flat' };
+  }
+
+  function handleHorizonInput(el: HTMLInputElement, current: number) {
+    const parsed = parseFinite(el.value);
+    if (parsed === null) {
+      el.value = String(current);
+      return;
     }
-  }
-
-  function scheduleLiveEval() {
-    dirty = true;
-    if (evalTimer) clearTimeout(evalTimer);
-    evalTimer = setTimeout(runLiveEval, 60);
-  }
-
-  async function runLiveEval() {
-    if (!workspace || !draft) return;
-    const seq = ++evalSeq;
-    evalController?.abort();
-    const controller = new AbortController();
-    evalController = controller;
-
-    const baseline = {
-      current_sales: workspace.snapshot.current_sales_m,
-      diluted_shares: workspace.snapshot.diluted_shares_m,
-      current_price: workspace.snapshot.current_price,
-    };
-    const assumptions = $state.snapshot(draft.assumptions);
-    try {
-      const res = await api.evaluateDcf({ baseline, assumptions }, controller.signal);
-      if (seq === evalSeq) {
-        valuation = res.valuation;
-        sensitivity = res.sensitivity;
-        errorMsg = null;
-      }
-    } catch (e) {
-      if (e instanceof DOMException && e.name === 'AbortError') return;
-      if (seq === evalSeq) errorMsg = e instanceof Error ? e.message : String(e);
-    }
-  }
-
-  function setHorizon(raw: string) {
-    if (!draft) return;
-    const parsed = parseFinite(raw);
-    if (parsed === null) return;
     const clamped = Math.max(1, Math.min(15, Math.round(parsed)));
-    const years = draft.assumptions.years;
-    const last = years[years.length - 1] ?? { sales_growth: 0.08, net_profit_margin: 0.2 };
-    if (clamped > years.length) {
-      while (years.length < clamped) years.push({ ...last });
-    } else {
-      years.length = clamped;
+    el.value = String(clamped);
+    if (clamped !== current) store.setHorizon(clamped);
+  }
+
+  function handleDiscountInput(el: HTMLInputElement, currentPct: number) {
+    const parsed = parseFinite(el.value);
+    if (parsed === null || parsed <= -100 || parsed > 100) {
+      el.value = String(Number(currentPct.toFixed(1)));
+      return;
     }
-    scheduleLiveEval();
+    store.setDiscountRate(parsed);
   }
 
-  function setUniformGrowth(pct: number) {
-    if (!draft || !Number.isFinite(pct) || pct <= -100) return;
-    const rate = pct / 100;
-    for (const yr of draft.assumptions.years) yr.sales_growth = rate;
-    scheduleLiveEval();
-  }
-
-  function setUniformNpm(pct: number) {
-    if (!draft || !Number.isFinite(pct)) return;
-    const rate = pct / 100;
-    for (const yr of draft.assumptions.years) yr.net_profit_margin = rate;
-    scheduleLiveEval();
-  }
-
-  function resetToPrefill() {
-    if (!draft?.prefilled_assumptions) return;
-    const prefilled = $state.snapshot(draft.prefilled_assumptions);
-    draft.assumptions = prefilled;
-    perYearMode = !isUniformAssumptions(prefilled);
-    scheduleLiveEval();
-  }
-
-  async function saveAnalysis() {
-    if (!workspace || !draft || saving) return;
-    const ticker = workspace.snapshot.ticker;
-    const payload: AnalysisInput = {
-      ...$state.snapshot(draft),
-      source: 'human',
-    };
-    cancelPending();
-    const seq = ++workspaceSeq;
-    saving = true;
-    errorMsg = null;
-    try {
-      const ws = await api.updateAnalysis(ticker, payload);
-      if (seq !== workspaceSeq) return;
-      hydrate(ws);
-      await refreshList(false);
-    } catch (e) {
-      if (seq === workspaceSeq) errorMsg = e instanceof Error ? e.message : String(e);
-    } finally {
-      if (seq === workspaceSeq) saving = false;
+  function handleYearCell(
+    el: HTMLInputElement,
+    index: number,
+    field: 'sales_growth' | 'net_profit_margin' | 'fcf_margin',
+    currentPct: number
+  ) {
+    const parsed = parseFinite(el.value);
+    if (parsed === null || (field === 'sales_growth' && parsed <= -100)) {
+      el.value = String(Number(currentPct.toFixed(1)));
+      return;
     }
+    store.setSingleYear(index, field, parsed);
   }
 </script>
 
@@ -279,23 +93,24 @@
       <input
         type="text"
         bind:value={tickerInput}
-        placeholder="Fetch US ticker (e.g. AAPL, MSFT)"
+        placeholder="Fetch ticker (e.g. INTC, AAPL, MSFT)"
         maxlength="10"
-        disabled={loading || saving}
+        disabled={store.fetching}
+        aria-label="Stock ticker to fetch"
       />
-      <button type="submit" class="primary" disabled={loading || saving || !tickerInput.trim()}>
-        {loading ? 'Fetching...' : 'Fetch SEC + Price'}
+      <button type="submit" class="primary" disabled={store.fetching || !tickerInput.trim()}>
+        {store.fetching ? 'Fetching...' : 'Fetch'}
       </button>
     </form>
   </header>
 
-  {#if tickers.length > 0}
+  {#if store.tickers.length > 0}
     <nav class="ticker-strip" aria-label="Saved tickers">
-      {#each tickers as item (item.ticker)}
-        <div class={`ticker-chip ${workspace?.snapshot.ticker === item.ticker ? 'active' : ''}`}>
-          <button class="chip-main" disabled={saving} onclick={() => openTicker(item.ticker)}>
+      {#each store.tickers as item (item.ticker)}
+        <div class={`ticker-chip ${store.workspace?.snapshot.ticker === item.ticker ? 'active' : ''}`}>
+          <button class="chip-main" onclick={() => store.openTicker(item.ticker)}>
             <strong>{item.ticker}</strong>
-            <span>{formatPrice(item.current_price)}</span>
+            <span class="chip-price">{formatPrice(item.current_price)}</span>
             {#if item.upside_pct !== null}
               <span class={item.upside_pct >= 0 ? 'pos' : 'neg'}>
                 {formatPct(item.upside_pct, 0, true)}
@@ -304,10 +119,10 @@
           </button>
           <button
             class="chip-del"
-            disabled={saving}
+            disabled={!!store.deletingTickers[item.ticker]}
             aria-label={`Remove ${item.ticker}`}
             title={`Remove ${item.ticker}`}
-            onclick={() => handleDelete(item.ticker)}
+            onclick={() => store.deleteTicker(item.ticker)}
           >
             &times;
           </button>
@@ -316,27 +131,55 @@
     </nav>
   {/if}
 
-  {#if errorMsg}
-    <div class="banner error">{errorMsg}</div>
+  {#if store.errorMsg}
+    <div class="banner error">
+      <span>{store.errorMsg}</span>
+      {#if store.saveState === 'error'}
+        <button class="btn-sm" onclick={store.retrySave}>Retry Save</button>
+      {/if}
+    </div>
   {/if}
 
-  {#if workspace && draft && valuation && sensitivity}
-    {@const snap = workspace.snapshot}
+  {#if store.workspace && store.draft && store.valuation && store.sensitivity}
+    {@const snap = store.workspace.snapshot}
+    {@const draft = store.draft}
+    {@const valuation = store.valuation}
+    {@const sensitivity = store.sensitivity}
     {@const cur = snap.currency}
-    {@const modeGrowthPct = avgGrowth(draft.assumptions) * 100}
-    {@const modeNpmPct = avgNpm(draft.assumptions) * 100}
-    <main class="content">
+    {@const sym = currencySymbol(cur)}
+    {@const growthPct = avgOf(draft.assumptions, (y) => y.sales_growth) * 100}
+    {@const npmPct = avgOf(draft.assumptions, (y) => y.net_profit_margin) * 100}
+    {@const fcfPct = avgOf(draft.assumptions, (y) => y.fcf_margin) * 100}
+    {@const valAvgGrowth =
+      valuation.projections.length > 0
+        ? valuation.projections.reduce((s, p) => s + p.sales_growth, 0) / valuation.projections.length
+        : 0}
+    {@const growthIsUniform = isUniformField(draft.assumptions, (y) => y.sales_growth)}
+    {@const verdict = verdictLabel(valuation.upside_pct)}
+    {@const gaugeMax = Math.max(snap.current_price, Math.max(0, valuation.fair_value_per_share), 1) * 1.15}
+    {@const histCadence =
+      cadence === 'quarterly' && snap.quarterly_history.length > 0
+        ? 'quarterly'
+        : snap.annual_history.length > 0
+          ? 'annual'
+          : 'quarterly'}
+
+    <main
+      class={`content ${store.loadingTicker ? 'is-loading' : ''}`}
+      aria-busy={store.loadingTicker !== null}
+    >
       <section class="company-head">
         <div>
-          <h2>
-            {snap.ticker}
+          <div class="title-line">
+            <h2>{snap.ticker}</h2>
             <span class="co-name">{snap.company_name}</span>
-          </h2>
+            <span class="base-pill">{snap.baseline_period} Baseline</span>
+          </div>
           <div class="meta-row">
-            <span>Market Cap: <strong>{formatMoneyM(snap.market_cap_m, cur)}</strong></span>
-            <span>Latest Sales: <strong>{formatMoneyM(snap.current_sales_m, cur)}</strong></span>
+            <span>Price: <strong>{formatPrice(snap.current_price, cur)}</strong></span>
+            <span>Sales ({snap.baseline_period}): <strong>{formatMoneyM(snap.current_sales_m, cur)}</strong></span>
             <span>P/E: <strong>{formatMultiple(snap.current_pe)}</strong></span>
-            <span>Net Cash: <strong>{formatMoneyM(snap.net_cash_m, cur)}</strong></span>
+            <span>EV: <strong>{formatMoneyM(snap.enterprise_value_m, cur)}</strong></span>
             {#if snap.latest_10k && isSafeHttpUrl(snap.latest_10k.url)}
               <a href={snap.latest_10k.url} target="_blank" rel="noopener noreferrer">
                 10-K ({snap.latest_10k.filing_date}) &nearr;
@@ -344,46 +187,80 @@
             {/if}
           </div>
         </div>
-        <div class="actions">
-          <span class="source-tag">Source: {draft.source}{dirty ? ' (unsaved)' : ''}</span>
+
+        <div class="toolbar">
+          <div class="segmented" role="group" aria-label="View cadence">
+            <button
+              class={cadence === 'annual' ? 'seg-active' : ''}
+              onclick={() => (cadence = 'annual')}
+            >
+              Annual
+            </button>
+            <button
+              class={cadence === 'quarterly' ? 'seg-active' : ''}
+              onclick={() => (cadence = 'quarterly')}
+            >
+              Quarterly
+            </button>
+          </div>
           {#if draft.prefilled_assumptions}
-            <button disabled={saving} onclick={resetToPrefill}>Reset Prefill</button>
+            <button class="btn-ghost" onclick={store.resetToPrefill}>Reset</button>
           {/if}
-          <button class="primary" onclick={saveAnalysis} disabled={saving || !dirty}>
-            {saving ? 'Saving...' : 'Save Valuation'}
-          </button>
+          {#if store.saveState === 'error'}
+            <button class="save-pill error" onclick={store.retrySave}>Save failed &middot; Retry</button>
+          {:else}
+            <span class={`save-pill ${store.saveState}`}>
+              {store.saveState === 'saving' ? 'Saving...' : 'Auto-saved'}
+            </span>
+          {/if}
         </div>
       </section>
 
-      <section class="kpi-grid">
-        <div class="kpi">
-          <span class="kpi-label">Fair Value / Share</span>
-          <span class="kpi-val">{formatPrice(valuation.fair_value_per_share, cur)}</span>
-          <span class={valuation.upside_pct >= 0 ? 'pos' : 'neg'}>
-            {formatPct(valuation.upside_pct, 1, true)} vs {formatPrice(snap.current_price, cur)}
-          </span>
+      <section class="hero-grid">
+        <div class="card hero-verdict">
+          <div class="verdict-top">
+            <span class="kpi-label">Fair Value / Share</span>
+            <span class={`verdict-badge ${verdict.cls}`}>{verdict.text}</span>
+          </div>
+          <div class="hero-nums">
+            <span class="hero-fv">{formatPrice(valuation.fair_value_per_share, cur)}</span>
+            <span class={valuation.upside_pct >= 0 ? 'pos hero-diff' : 'neg hero-diff'}>
+              {formatPct(valuation.upside_pct, 1, true)} vs {formatPrice(snap.current_price, cur)}
+            </span>
+          </div>
+          <div class="gauge">
+            <div
+              class="gauge-fill"
+              style="width: {Math.max(0, Math.min(100, (Math.max(0, valuation.fair_value_per_share) / gaugeMax) * 100))}%"
+            ></div>
+            <div
+              class="gauge-marker"
+              style="left: {Math.max(0, Math.min(100, (snap.current_price / gaugeMax) * 100))}%"
+              title={`Current Price: ${formatPrice(snap.current_price, cur)}`}
+            ></div>
+          </div>
+          <div class="gauge-caption">
+            <span>Margin of safety: <strong>{formatPct(valuation.margin_of_safety_pct)}</strong></span>
+            <span>Market price marker: <strong>{formatPrice(snap.current_price, cur)}</strong></span>
+          </div>
         </div>
 
-        <div class="kpi">
-          <span class="kpi-label">Implied IRR at Current Price</span>
-          <span class="kpi-val">{formatPct(valuation.implied_irr)}</span>
-          <span class="sub">Hurdle rate: {formatPct(valuation.discount_rate)}</span>
-        </div>
-
-        <div class="kpi">
-          <span class="kpi-label">What the Market Is Pricing</span>
-          <span class="kpi-val">{formatPct(valuation.market_implied_sales_cagr)}</span>
-          <span class="sub">
-            Implied annual sales CAGR (vs {modeGrowthPct.toFixed(1)}% modeled)
-          </span>
-        </div>
-
-        <div class="kpi">
-          <span class="kpi-label">Margin of Safety</span>
-          <span class="kpi-val">{formatPct(valuation.margin_of_safety_pct)}</span>
-          <span class="sub">
-            Yr-{valuation.horizon} Terminal P/E: {formatMultiple(valuation.exit_multiple)}
-          </span>
+        <div class="kpi-stack">
+          <div class="kpi">
+            <span class="kpi-label">Implied IRR at Price</span>
+            <span class="kpi-val">{formatPct(valuation.implied_irr)}</span>
+            <span class="sub">vs {formatPct(valuation.discount_rate)} hurdle</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Market-Implied Sales CAGR</span>
+            <span class="kpi-val">{formatPct(valuation.market_implied_sales_cagr)}</span>
+            <span class="sub">vs {growthPct.toFixed(1)}% modeled</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Year-{valuation.horizon} Terminal Value</span>
+            <span class="kpi-val">{formatMoneyM(valuation.terminal_value, cur)}</span>
+            <span class="sub">at {formatMultiple(valuation.exit_multiple)} P/E</span>
+          </div>
         </div>
       </section>
 
@@ -393,140 +270,109 @@
         </section>
       {/if}
 
-      <section class="two-col">
+      <section class="main-split">
         <div class="card controls">
           <div class="card-head">
-            <h3>Your Assumptions</h3>
-            <button class="btn-sm" onclick={() => (perYearMode = !perYearMode)}>
-              {perYearMode ? 'Switch to Uniform Sliders' : 'Edit Per-Year Curve'}
-            </button>
+            <h3>Valuation Drivers</h3>
+            <div class="inline-params">
+              <label>
+                <span>Horizon</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="15"
+                  aria-label="Forecast horizon in years"
+                  value={draft.assumptions.years.length}
+                  onchange={(e) => handleHorizonInput(e.currentTarget as HTMLInputElement, draft.assumptions.years.length)}
+                />
+                <em>yr</em>
+              </label>
+              <label>
+                <span>Discount</span>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="-99"
+                  max="100"
+                  aria-label="Annual discount rate percentage"
+                  value={Number((draft.assumptions.discount_rate * 100).toFixed(1))}
+                  onchange={(e) =>
+                    handleDiscountInput(e.currentTarget as HTMLInputElement, draft.assumptions.discount_rate * 100)}
+                />
+                <em>%</em>
+              </label>
+            </div>
           </div>
 
-          <div class="param-row">
-            <label>
-              <span>Horizon (N years)</span>
-              <input
-                type="number"
-                min="1"
-                max="15"
-                value={draft.assumptions.years.length}
-                onchange={(e) => setHorizon((e.currentTarget as HTMLInputElement).value)}
-              />
-            </label>
-            <label>
-              <span>Discount Rate (%)</span>
-              <input
-                type="number"
-                step="0.5"
-                min="-50"
-                max="50"
-                value={Number((draft.assumptions.discount_rate * 100).toFixed(2))}
-                onchange={(e) => {
-                  const v = parseFinite((e.currentTarget as HTMLInputElement).value);
-                  if (!draft || v === null || v <= -100) return;
-                  draft.assumptions.discount_rate = v / 100;
-                  scheduleLiveEval();
-                }}
-              />
-            </label>
-            <label>
-              <span>FCF / Net Income (%)</span>
-              <input
-                type="number"
-                step="5"
-                min="0"
-                max="200"
-                value={Number((draft.assumptions.fcf_conversion * 100).toFixed(0))}
-                onchange={(e) => {
-                  const v = parseFinite((e.currentTarget as HTMLInputElement).value);
-                  if (!draft || v === null) return;
-                  draft.assumptions.fcf_conversion = v / 100;
-                  scheduleLiveEval();
-                }}
-              />
-            </label>
+          <div class="slider-group">
+            <div class="slider-head">
+              <span>
+                Sales Growth
+                {#if !growthIsUniform}
+                  <em class="custom-tag" title="Custom per-year curve; dragging sets all years uniform">custom</em>
+                {/if}
+              </span>
+              <strong>{growthPct.toFixed(1)}%</strong>
+            </div>
+            <input
+              type="range"
+              aria-label="Annual sales growth percentage"
+              min={store.sliderBounds.growthMin}
+              max={store.sliderBounds.growthMax}
+              step="0.5"
+              value={growthPct}
+              oninput={(e) => store.setAllYears('sales_growth', Number((e.currentTarget as HTMLInputElement).value))}
+            />
+            <div class="hint">
+              Historical CAGR: {formatPct(snap.historical_sales_cagr)} &middot; Market-implied: {formatPct(valuation.market_implied_sales_cagr)}
+            </div>
           </div>
 
-          {#if !perYearMode}
-            <div class="slider-group">
-              <div class="slider-head">
-                <span>Annual Sales Growth (Y1-Y{draft.assumptions.years.length})</span>
-                <strong>{modeGrowthPct.toFixed(1)}%</strong>
-              </div>
-              <input
-                type="range"
-                min={Math.min(-15, Math.floor(modeGrowthPct))}
-                max={Math.max(40, Math.ceil(modeGrowthPct))}
-                step="0.5"
-                value={modeGrowthPct}
-                oninput={(e) => setUniformGrowth(Number((e.currentTarget as HTMLInputElement).value))}
-              />
-              <div class="hint">
-                Historical CAGR: {formatPct(snap.historical_sales_cagr)} | Market-implied: {formatPct(valuation.market_implied_sales_cagr)}
-              </div>
+          <div class="slider-group">
+            <div class="slider-head">
+              <span>
+                Net Profit Margin <em class="role-tag">drives exit earnings</em>
+                {#if !isUniformField(draft.assumptions, (y) => y.net_profit_margin)}
+                  <em class="custom-tag" title="Custom per-year curve; dragging sets all years uniform">custom</em>
+                {/if}
+              </span>
+              <strong>{npmPct.toFixed(1)}%</strong>
             </div>
+            <input
+              type="range"
+              aria-label="Net profit margin percentage"
+              min={store.sliderBounds.npmMin}
+              max={store.sliderBounds.npmMax}
+              step="0.5"
+              value={npmPct}
+              oninput={(e) => store.setAllYears('net_profit_margin', Number((e.currentTarget as HTMLInputElement).value))}
+            />
+            <div class="hint">Latest {snap.baseline_period} NPM: {formatPct(snap.latest_npm)}</div>
+          </div>
 
-            <div class="slider-group">
-              <div class="slider-head">
-                <span>Net Profit Margin (Y1-Y{draft.assumptions.years.length})</span>
-                <strong>{modeNpmPct.toFixed(1)}%</strong>
-              </div>
-              <input
-                type="range"
-                min={Math.min(-10, Math.floor(modeNpmPct))}
-                max={Math.max(60, Math.ceil(modeNpmPct))}
-                step="0.5"
-                value={modeNpmPct}
-                oninput={(e) => setUniformNpm(Number((e.currentTarget as HTMLInputElement).value))}
-              />
-              <div class="hint">Latest 10-K NPM: {formatPct(snap.latest_npm)}</div>
+          <div class="slider-group">
+            <div class="slider-head">
+              <span>
+                FCF Margin <em class="role-tag">drives cash flows</em>
+                {#if !isUniformField(draft.assumptions, (y) => y.fcf_margin)}
+                  <em class="custom-tag" title="Custom per-year curve; dragging sets all years uniform">custom</em>
+                {/if}
+              </span>
+              <strong>{fcfPct.toFixed(1)}%</strong>
             </div>
-          {:else}
-            <div class="table-wrap">
-              <table class="num-table edit-table">
-                <thead>
-                  <tr>
-                    <th>Year</th>
-                    <th>Sales Growth (%)</th>
-                    <th>Net Profit Margin (%)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each draft.assumptions.years as yr, i}
-                    <tr>
-                      <td>Y+{i + 1}</td>
-                      <td>
-                        <input
-                          type="number"
-                          step="0.5"
-                          value={Number((yr.sales_growth * 100).toFixed(2))}
-                          onchange={(e) => {
-                            const v = parseFinite((e.currentTarget as HTMLInputElement).value);
-                            if (v === null || v <= -100) return;
-                            yr.sales_growth = v / 100;
-                            scheduleLiveEval();
-                          }}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          step="0.5"
-                          value={Number((yr.net_profit_margin * 100).toFixed(2))}
-                          onchange={(e) => {
-                            const v = parseFinite((e.currentTarget as HTMLInputElement).value);
-                            if (v === null) return;
-                            yr.net_profit_margin = v / 100;
-                            scheduleLiveEval();
-                          }}
-                        />
-                      </td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
+            <input
+              type="range"
+              aria-label="Free cash flow margin percentage"
+              min={store.sliderBounds.fcfMin}
+              max={store.sliderBounds.fcfMax}
+              step="0.5"
+              value={fcfPct}
+              oninput={(e) => store.setAllYears('fcf_margin', Number((e.currentTarget as HTMLInputElement).value))}
+            />
+            <div class="hint">
+              Latest {snap.baseline_period} FCF Margin: {formatPct(snap.latest_fcf_margin)} &middot; 3Y median: {formatPct(snap.median_fcf_margin)}
             </div>
-          {/if}
+          </div>
 
           <div class="slider-group">
             <div class="slider-head">
@@ -535,149 +381,258 @@
             </div>
             <input
               type="range"
-              min={Math.min(5, Math.floor(draft.assumptions.exit_multiple))}
-              max={Math.max(45, Math.ceil(draft.assumptions.exit_multiple))}
+              aria-label="Exit P/E multiple"
+              min={store.sliderBounds.peMin}
+              max={store.sliderBounds.peMax}
               step="0.5"
               value={draft.assumptions.exit_multiple}
-              oninput={(e) => {
-                if (!draft) return;
-                draft.assumptions.exit_multiple = Number((e.currentTarget as HTMLInputElement).value);
-                scheduleLiveEval();
-              }}
+              oninput={(e) => store.setExitMultiple(Number((e.currentTarget as HTMLInputElement).value))}
             />
-            <div class="hint">Current trailing P/E: {formatMultiple(snap.current_pe)}</div>
+            <div class="hint">Trailing P/E: {formatMultiple(snap.current_pe)}</div>
           </div>
         </div>
 
-        <ProjectionChart
-          history={snap.annual_history}
-          projections={valuation.projections}
-          pvFcfTotal={valuation.pv_fcf_total}
-          pvTerminalValue={valuation.pv_terminal_value}
-          currency={cur}
-        />
+        <div class="right-stack">
+          <ProjectionChart {cadence} snapshot={snap} {valuation} />
+          <CapitalStructureCard snapshot={snap} {valuation} />
+        </div>
       </section>
-
-      {#key snap.ticker}
-        <section class="drivers-grid">
-          <DriverCard
-            title="Sales Growth Drivers"
-            metric={`Modeled avg: ${modeGrowthPct.toFixed(1)}%/yr`}
-            notes={draft.sales_growth_notes}
-            onchange={(n) => {
-              if (!draft) return;
-              draft.sales_growth_notes = n;
-              dirty = true;
-            }}
-          />
-          <DriverCard
-            title="Net Profit Margin Drivers"
-            metric={`Modeled avg: ${modeNpmPct.toFixed(1)}%`}
-            notes={draft.npm_notes}
-            onchange={(n) => {
-              if (!draft) return;
-              draft.npm_notes = n;
-              dirty = true;
-            }}
-          />
-          <DriverCard
-            title="Exit Multiple Drivers"
-            metric={`Year-${draft.assumptions.years.length} P/E: ${formatMultiple(draft.assumptions.exit_multiple)}`}
-            notes={draft.exit_multiple_notes}
-            onchange={(n) => {
-              if (!draft) return;
-              draft.exit_multiple_notes = n;
-              dirty = true;
-            }}
-          />
-        </section>
-      {/key}
 
       <section class="two-col">
         <SensitivityTable
           grid={sensitivity}
           currentPrice={snap.current_price}
           currency={cur}
-          activeRowValue={avgGrowth(draft.assumptions)}
-          activeColValue={draft.assumptions.exit_multiple}
+          activeRowValue={valAvgGrowth}
+          activeColValue={valuation.exit_multiple}
+          isUniformRow={growthIsUniform}
         />
 
         <div class="card">
           <div class="card-head">
-            <h3>Projected Cash Flows ($M)</h3>
-            <span class="sub">
-              Terminal Value Yr-{valuation.horizon}: {formatMoneyM(valuation.terminal_value, cur)}
-            </span>
+            <div>
+              <h3>{cadence === 'quarterly' ? 'Quarterly' : 'Annual'} Projections ({sym}M)</h3>
+              <span class="sub">
+                {#if cadence === 'annual'}
+                  Edit any Growth, NPM, or FCF% cell inline to customize individual years
+                {:else}
+                  Smooth intra-year breakdown summing identically to annual projections
+                {/if}
+              </span>
+            </div>
           </div>
+
           <div class="table-wrap">
-            <table class="num-table">
-              <thead>
-                <tr>
-                  <th>Year</th>
-                  <th>Sales</th>
-                  <th>Growth</th>
-                  <th>NPM</th>
-                  <th>Net Inc</th>
-                  <th>FCF</th>
-                  <th>PV(FCF)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each valuation.projections as p}
+            {#if cadence === 'annual'}
+              <table class="num-table">
+                <thead>
                   <tr>
-                    <td>Y+{p.year}</td>
-                    <td>{p.sales.toFixed(0)}</td>
-                    <td>{formatPct(p.sales_growth)}</td>
-                    <td>{formatPct(p.net_profit_margin)}</td>
-                    <td>{p.net_income.toFixed(0)}</td>
-                    <td>{p.fcf.toFixed(0)}</td>
-                    <td>{p.pv_fcf.toFixed(0)}</td>
+                    <th>Year</th>
+                    <th>Sales</th>
+                    <th>Growth %</th>
+                    <th>NPM %</th>
+                    <th>FCF %</th>
+                    <th>Net Inc</th>
+                    <th>FCF</th>
+                    <th>PV(FCF)</th>
                   </tr>
-                {/each}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {#each draft.assumptions.years as yr, i (`${snap.ticker}-y-${i}`)}
+                    {@const p = valuation.projections[i]}
+                    <tr>
+                      <td>Y+{i + 1}</td>
+                      <td>{p ? formatTableNum(p.sales) : '...'}</td>
+                      <td>
+                        <input
+                          class="cell-input"
+                          type="number"
+                          step="0.5"
+                          aria-label={`Year ${i + 1} sales growth percent`}
+                          value={Number((yr.sales_growth * 100).toFixed(1))}
+                          onchange={(e) =>
+                            handleYearCell(e.currentTarget as HTMLInputElement, i, 'sales_growth', yr.sales_growth * 100)}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          class="cell-input"
+                          type="number"
+                          step="0.5"
+                          aria-label={`Year ${i + 1} net profit margin percent`}
+                          value={Number((yr.net_profit_margin * 100).toFixed(1))}
+                          onchange={(e) =>
+                            handleYearCell(
+                              e.currentTarget as HTMLInputElement,
+                              i,
+                              'net_profit_margin',
+                              yr.net_profit_margin * 100
+                            )}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          class="cell-input"
+                          type="number"
+                          step="0.5"
+                          aria-label={`Year ${i + 1} FCF margin percent`}
+                          value={Number((yr.fcf_margin * 100).toFixed(1))}
+                          onchange={(e) =>
+                            handleYearCell(e.currentTarget as HTMLInputElement, i, 'fcf_margin', yr.fcf_margin * 100)}
+                        />
+                      </td>
+                      <td class={p && p.net_income < 0 ? 'neg-cell' : ''}>
+                        {p ? formatTableNum(p.net_income) : '...'}
+                      </td>
+                      <td class={p && p.fcf < 0 ? 'neg-cell' : ''}>
+                        {p ? formatTableNum(p.fcf) : '...'}
+                      </td>
+                      <td class={p && p.pv_fcf < 0 ? 'neg-cell' : ''}>
+                        {p ? formatTableNum(p.pv_fcf) : '...'}
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {:else}
+              <table class="num-table">
+                <thead>
+                  <tr>
+                    <th>Quarter</th>
+                    <th>Sales</th>
+                    <th>Net Inc</th>
+                    <th>FCF</th>
+                    <th>PV(FCF)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each valuation.quarterly_projections as q (`${snap.ticker}-q-${q.index}`)}
+                    <tr>
+                      <td>{q.label}</td>
+                      <td>{formatTableNum(q.sales)}</td>
+                      <td class={q.net_income < 0 ? 'neg-cell' : ''}>{formatTableNum(q.net_income)}</td>
+                      <td class={q.fcf < 0 ? 'neg-cell' : ''}>{formatTableNum(q.fcf)}</td>
+                      <td class={q.pv_fcf < 0 ? 'neg-cell' : ''}>{formatTableNum(q.pv_fcf)}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {/if}
           </div>
         </div>
       </section>
 
+      <section class="drivers-section">
+        {#if !store.showDrivers}
+          <button class="drivers-toggle" onclick={() => (store.showDrivers = true)}>
+            + Qualitative Tailwinds &amp; Headwinds (Sales, NPM, Exit Multiple)
+          </button>
+        {:else}
+          <div class="section-bar">
+            <h3>Qualitative Drivers (Tailwinds &amp; Headwinds)</h3>
+            <button class="btn-sm" onclick={() => (store.showDrivers = false)}>Collapse</button>
+          </div>
+          {#key `${snap.ticker}:${store.workspace.analysis.updated_at}`}
+            <div class="drivers-grid">
+              <DriverCard
+                title="Sales Growth"
+                metric={`Avg ${growthPct.toFixed(1)}%/yr`}
+                notes={draft.sales_growth_notes}
+                onchange={(n) => store.setDriverNotes('sales_growth_notes', n)}
+              />
+              <DriverCard
+                title="Net Profit Margin"
+                metric={`Avg ${npmPct.toFixed(1)}%`}
+                notes={draft.npm_notes}
+                onchange={(n) => store.setDriverNotes('npm_notes', n)}
+              />
+              <DriverCard
+                title="Exit Multiple"
+                metric={`Year-${draft.assumptions.years.length} ${formatMultiple(draft.assumptions.exit_multiple)}`}
+                notes={draft.exit_multiple_notes}
+                onchange={(n) => store.setDriverNotes('exit_multiple_notes', n)}
+              />
+            </div>
+          {/key}
+        {/if}
+      </section>
+
       <section class="card">
         <div class="card-head">
-          <h3>Historical 10-K Financials ($M)</h3>
-          <span class="sub">
-            SEC EDGAR CIK {snap.cik} | Median FCF/NI: {formatPct(snap.median_fcf_conversion, 0)}
-          </span>
+          <div>
+            <h3>
+              Historical SEC {histCadence === 'quarterly' ? 'Quarterly (10-Q / 10-K)' : 'Annual (10-K)'} Financials ({sym}M)
+            </h3>
+            {#if cadence === 'quarterly' && histCadence === 'annual'}
+              <span class="sub">Quarterly 10-Q history unavailable; showing annual 10-K</span>
+            {/if}
+          </div>
+          <span class="sub">CIK {snap.cik}</span>
         </div>
         <div class="table-wrap">
-          <table class="num-table">
-            <thead>
-              <tr>
-                <th>FY</th>
-                <th>Period End</th>
-                <th>Sales</th>
-                <th>Net Income</th>
-                <th>NPM</th>
-                <th>Operating CF</th>
-                <th>CapEx</th>
-                <th>FCF</th>
-                <th>FCF / NI</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each snap.annual_history as yr}
+          {#if histCadence === 'quarterly'}
+            <table class="num-table">
+              <thead>
                 <tr>
-                  <td>{yr.fiscal_year}</td>
-                  <td>{yr.period_end}</td>
-                  <td>{yr.sales_m.toFixed(0)}</td>
-                  <td>{yr.net_income_m.toFixed(0)}</td>
-                  <td>{formatPct(yr.net_profit_margin)}</td>
-                  <td>{yr.operating_cash_flow_m?.toFixed(0) ?? 'N/A'}</td>
-                  <td>{yr.capex_m?.toFixed(0) ?? 'N/A'}</td>
-                  <td>{yr.fcf_m?.toFixed(0) ?? 'N/A'}</td>
-                  <td>{formatPct(yr.fcf_conversion, 0)}</td>
+                  <th>Quarter</th>
+                  <th>Period End</th>
+                  <th>Sales</th>
+                  <th>Net Income</th>
+                  <th>NPM</th>
+                  <th>Operating CF</th>
+                  <th>CapEx</th>
+                  <th>FCF</th>
+                  <th>FCF Margin</th>
                 </tr>
-              {/each}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {#each snap.quarterly_history as q (q.period_end)}
+                  <tr>
+                    <td>{q.label}</td>
+                    <td>{q.period_end}</td>
+                    <td>{formatTableNum(q.sales_m)}</td>
+                    <td class={q.net_income_m < 0 ? 'neg-cell' : ''}>{formatTableNum(q.net_income_m)}</td>
+                    <td class={q.net_profit_margin < 0 ? 'neg-cell' : ''}>{formatPct(q.net_profit_margin)}</td>
+                    <td>{formatTableNum(q.operating_cash_flow_m)}</td>
+                    <td>{formatTableNum(q.capex_m)}</td>
+                    <td class={(q.fcf_m ?? 0) < 0 ? 'neg-cell' : ''}>{formatTableNum(q.fcf_m)}</td>
+                    <td class={(q.fcf_margin ?? 0) < 0 ? 'neg-cell' : ''}>{formatPct(q.fcf_margin)}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          {:else}
+            <table class="num-table">
+              <thead>
+                <tr>
+                  <th>FY</th>
+                  <th>Period End</th>
+                  <th>Sales</th>
+                  <th>Net Income</th>
+                  <th>NPM</th>
+                  <th>Operating CF</th>
+                  <th>CapEx</th>
+                  <th>FCF</th>
+                  <th>FCF Margin</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each snap.annual_history as yr (yr.period_end)}
+                  <tr>
+                    <td>{yr.fiscal_year}</td>
+                    <td>{yr.period_end}</td>
+                    <td>{formatTableNum(yr.sales_m)}</td>
+                    <td class={yr.net_income_m < 0 ? 'neg-cell' : ''}>{formatTableNum(yr.net_income_m)}</td>
+                    <td class={yr.net_profit_margin < 0 ? 'neg-cell' : ''}>{formatPct(yr.net_profit_margin)}</td>
+                    <td>{formatTableNum(yr.operating_cash_flow_m)}</td>
+                    <td>{formatTableNum(yr.capex_m)}</td>
+                    <td class={(yr.fcf_m ?? 0) < 0 ? 'neg-cell' : ''}>{formatTableNum(yr.fcf_m)}</td>
+                    <td class={(yr.fcf_margin ?? 0) < 0 ? 'neg-cell' : ''}>{formatPct(yr.fcf_margin)}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          {/if}
         </div>
       </section>
     </main>
@@ -685,9 +640,8 @@
     <main class="empty-state">
       <h2>Fetch a US Stock to Start</h2>
       <p>
-        Enter a ticker above (such as <code>AAPL</code>, <code>MSFT</code>, or <code>GOOGL</code>) to pull verified SEC
-        EDGAR 10-K financials and live pricing. Adjust sales growth, net profit margin, and exit P/E to see fair value
-        and market-implied growth immediately.
+        Enter a ticker above (such as <code>INTC</code>, <code>AAPL</code>, or <code>MSFT</code>) to pull quarterly
+        SEC EDGAR filings, live pricing, debt, and Enterprise Value. Every adjustment auto-saves.
       </p>
     </main>
   {/if}

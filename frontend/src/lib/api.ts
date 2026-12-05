@@ -5,12 +5,9 @@ import type { TickerSummary } from './types/TickerSummary';
 import type { TickerWorkspace } from './types/TickerWorkspace';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers: Record<string, string> = {};
-  if (init?.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (init?.headers) {
-    Object.assign(headers, init.headers);
+  const headers = new Headers(init?.headers);
+  if (init?.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
   }
 
   const res = await fetch(path, {

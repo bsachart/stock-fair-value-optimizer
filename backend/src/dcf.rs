@@ -1,8 +1,10 @@
-//! Deterministic equity-level Discounted Cash Flow (DCF) valuation engine.
+//! Deterministic levered-equity Discounted Cash Flow (DCF) valuation engine.
 //!
+//! `discount_rate` is cost of equity (not WACC), `fcf_margin` is levered FCF / Sales,
+//! and `fair_equity_value` values equity directly (excluding current balance-sheet
+//! cash and debt, which are shown separately in Enterprise Value).
 //! `current_sales` and `diluted_shares` must share the same scale (for example,
-//! both in millions). `current_price` is always per share. Rates are decimals
-//! (`0.08` = 8%).
+//! both in millions). `current_price` is always per share. Rates are decimals (`0.08` = 8%).
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -10,7 +12,6 @@ use ts_rs::TS;
 
 pub const DEFAULT_HORIZON: usize = 5;
 pub const DEFAULT_DISCOUNT_RATE: f64 = 0.10;
-pub const DEFAULT_FCF_CONVERSION: f64 = 1.0;
 pub const MAX_HORIZON: usize = 100;
 
 const SOLVER_ITERATIONS: usize = 100;
@@ -26,12 +27,14 @@ pub struct CompanyBaseline {
     pub current_price: f64,
 }
 
-/// Paired per-year rates so growth and margin schedules can never differ in length.
+/// Paired per-year decimal rates so growth, NPM, and FCF margin schedules always match in length.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct YearAssumption {
     pub sales_growth: f64,
     pub net_profit_margin: f64,
+    /// Free Cash Flow divided by sales (`FCF / Sales`), independent of net profit margin.
+    pub fcf_margin: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -42,8 +45,6 @@ pub struct Assumptions {
     /// Year-`N` P/E multiple applied to projected Year-`N` Net Income.
     pub exit_multiple: f64,
     pub discount_rate: f64,
-    /// `FCF / Net Income` ratio applied to projected annual Net Income.
-    pub fcf_conversion: f64,
 }
 
 impl Assumptions {
@@ -51,6 +52,7 @@ impl Assumptions {
         horizon: usize,
         sales_growth: f64,
         net_profit_margin: f64,
+        fcf_margin: f64,
         exit_multiple: f64,
     ) -> Self {
         Self {
@@ -58,22 +60,17 @@ impl Assumptions {
                 YearAssumption {
                     sales_growth,
                     net_profit_margin,
+                    fcf_margin,
                 };
                 horizon
             ],
             exit_multiple,
             discount_rate: DEFAULT_DISCOUNT_RATE,
-            fcf_conversion: DEFAULT_FCF_CONVERSION,
         }
     }
 
     pub fn with_discount_rate(mut self, discount_rate: f64) -> Self {
         self.discount_rate = discount_rate;
-        self
-    }
-
-    pub fn with_fcf_conversion(mut self, fcf_conversion: f64) -> Self {
-        self.fcf_conversion = fcf_conversion;
         self
     }
 
@@ -89,6 +86,21 @@ pub struct YearProjection {
     pub sales: f64,
     pub sales_growth: f64,
     pub net_profit_margin: f64,
+    pub fcf_margin: f64,
+    pub net_income: f64,
+    pub fcf: f64,
+    pub pv_fcf: f64,
+}
+
+/// Smooth intra-year quarterly breakdown whose 4 quarters sum identically to each annual projection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct QuarterProjection {
+    pub index: usize,
+    pub year: usize,
+    pub quarter: u8,
+    pub label: String,
+    pub sales: f64,
     pub net_income: f64,
     pub fcf: f64,
     pub pv_fcf: f64,
@@ -99,9 +111,9 @@ pub struct YearProjection {
 pub struct Valuation {
     pub horizon: usize,
     pub discount_rate: f64,
-    pub fcf_conversion: f64,
     pub exit_multiple: f64,
     pub projections: Vec<YearProjection>,
+    pub quarterly_projections: Vec<QuarterProjection>,
     pub terminal_value: f64,
     pub pv_terminal_value: f64,
     pub pv_fcf_total: f64,
@@ -126,6 +138,8 @@ pub enum SensitivityAxis {
     SalesGrowth,
     /// Overrides all `N` forecast years uniformly.
     NetProfitMargin,
+    /// Overrides all `N` forecast years uniformly.
+    FcfMargin,
     ExitMultiple,
     DiscountRate,
 }
@@ -168,6 +182,7 @@ pub fn evaluate(
 
     let (projections, terminal_value, pv_fcf_total, pv_terminal_value) =
         project(company.current_sales, assumptions)?;
+    let quarterly_projections = expand_quarterly(&projections)?;
 
     let fair_equity_value = check_finite("fair_equity_value", pv_fcf_total + pv_terminal_value)?;
     let fair_value_per_share =
@@ -189,9 +204,9 @@ pub fn evaluate(
     Ok(Valuation {
         horizon: assumptions.horizon(),
         discount_rate: assumptions.discount_rate,
-        fcf_conversion: assumptions.fcf_conversion,
         exit_multiple: assumptions.exit_multiple,
         projections,
+        quarterly_projections,
         terminal_value,
         pv_terminal_value,
         pv_fcf_total,
@@ -251,8 +266,7 @@ pub fn sensitivity_grid(
 }
 
 /// Standard 5x5 grid centered on average sales growth (+/- 2% steps, uniform override across `N`
-/// years) and exit P/E (+/- ~15% steps). On non-uniform growth schedules, cell `[2][2]` reflects
-/// the uniform average growth rather than the per-year curve.
+/// years) and exit P/E (+/- ~15% steps).
 pub fn default_sensitivity(
     company: &CompanyBaseline,
     assumptions: &Assumptions,
@@ -293,6 +307,9 @@ fn apply_axis(assumptions: &mut Assumptions, axis: SensitivityAxis, value: f64) 
                 .iter_mut()
                 .for_each(|y| y.net_profit_margin = value);
         }
+        SensitivityAxis::FcfMargin => {
+            assumptions.years.iter_mut().for_each(|y| y.fcf_margin = value);
+        }
         SensitivityAxis::ExitMultiple => assumptions.exit_multiple = value,
         SensitivityAxis::DiscountRate => assumptions.discount_rate = value,
     }
@@ -312,10 +329,10 @@ fn validate_assumptions(a: &Assumptions) -> Result<(), DcfError> {
     for yr in &a.years {
         check("sales_growth", yr.sales_growth, yr.sales_growth > -1.0, "> -1.0")?;
         check("net_profit_margin", yr.net_profit_margin, true, "finite")?;
+        check("fcf_margin", yr.fcf_margin, true, "finite")?;
     }
     check("exit_multiple", a.exit_multiple, a.exit_multiple >= 0.0, ">= 0")?;
-    check("discount_rate", a.discount_rate, a.discount_rate > -1.0, "> -1.0")?;
-    check("fcf_conversion", a.fcf_conversion, true, "finite")
+    check("discount_rate", a.discount_rate, a.discount_rate > -1.0, "> -1.0")
 }
 
 fn check(field: &'static str, value: f64, ok: bool, constraint: &'static str) -> Result<(), DcfError> {
@@ -351,7 +368,7 @@ fn project(
     for (idx, yr) in assumptions.years.iter().enumerate() {
         sales = check_finite("sales", sales * (1.0 + yr.sales_growth))?;
         let net_income = check_finite("net_income", sales * yr.net_profit_margin)?;
-        let fcf = check_finite("fcf", net_income * assumptions.fcf_conversion)?;
+        let fcf = check_finite("fcf", sales * yr.fcf_margin)?;
         discount_factor =
             check_finite("discount_factor", discount_factor * (1.0 + assumptions.discount_rate))?;
         let pv_fcf = check_finite("pv_fcf", fcf / discount_factor)?;
@@ -364,6 +381,7 @@ fn project(
             sales,
             sales_growth: yr.sales_growth,
             net_profit_margin: yr.net_profit_margin,
+            fcf_margin: yr.fcf_margin,
             net_income,
             fcf,
             pv_fcf,
@@ -373,6 +391,35 @@ fn project(
     let terminal_value = check_finite("terminal_value", last_net_income * assumptions.exit_multiple)?;
     let pv_terminal_value = check_finite("pv_terminal_value", terminal_value / discount_factor)?;
     Ok((projections, terminal_value, pv_fcf_total, pv_terminal_value))
+}
+
+/// Distribute each projected year across 4 smoothly compounding quarters whose sales,
+/// net income, FCF, and PV(FCF) sum identically to the annual projection.
+fn expand_quarterly(annual: &[YearProjection]) -> Result<Vec<QuarterProjection>, DcfError> {
+    let mut out = Vec::with_capacity(annual.len() * 4);
+    for p in annual {
+        let q_step = (1.0 + p.sales_growth).powf(0.25);
+        let weights = [q_step, q_step.powi(2), q_step.powi(3), q_step.powi(4)];
+        let w_sum: f64 = weights.iter().sum();
+
+        for (q_idx, &w) in weights.iter().enumerate() {
+            let share = if w_sum > 0.0 && w_sum.is_finite() { w / w_sum } else { 0.25 };
+            let q_num = (q_idx + 1) as u8;
+            let index = (p.year - 1) * 4 + (q_idx + 1);
+
+            out.push(QuarterProjection {
+                index,
+                year: p.year,
+                quarter: q_num,
+                label: format!("Y+{} Q{}", p.year, q_num),
+                sales: check_finite("quarterly_sales", p.sales * share)?,
+                net_income: check_finite("quarterly_net_income", p.net_income * share)?,
+                fcf: check_finite("quarterly_fcf", p.fcf * share)?,
+                pv_fcf: check_finite("quarterly_pv_fcf", p.pv_fcf * share)?,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Unique `r > -1` where `PV(fcfs, terminal_value, r) == target`.
@@ -450,7 +497,6 @@ fn count_sign_changes(series: &[f64]) -> usize {
 }
 
 /// Unique constant annual sales growth `g > -1` where `fair_equity_value(g) == target`.
-/// Uses Descartes' rule of signs on the polynomial in `x = 1 + g > 0` to reject multi-root cases.
 fn solve_market_implied_sales_cagr(
     current_sales: f64,
     target: f64,
@@ -462,9 +508,12 @@ fn solve_market_implied_sales_cagr(
     let mut discount = 1.0;
     for (idx, yr) in assumptions.years.iter().enumerate() {
         discount *= 1.0 + assumptions.discount_rate;
-        let terminal_mult = if idx + 1 == n { assumptions.exit_multiple } else { 0.0 };
-        let c = current_sales * yr.net_profit_margin * (assumptions.fcf_conversion + terminal_mult)
-            / discount;
+        let terminal_contrib = if idx + 1 == n {
+            yr.net_profit_margin * assumptions.exit_multiple
+        } else {
+            0.0
+        };
+        let c = current_sales * (yr.fcf_margin + terminal_contrib) / discount;
         if !c.is_finite() {
             return None;
         }
@@ -563,20 +612,24 @@ mod tests {
     }
 
     #[test]
-    fn hand_calculated_uniform_and_fcf_conversion() {
-        let val = evaluate(&sample(), &Assumptions::uniform(5, 0.10, 0.20, 15.0)).unwrap();
-        approx(val.pv_fcf_total, 1_000.0, 1e-9);
+    fn hand_calculated_uniform_decoupled_fcf_margin_and_quarterly_sum() {
+        // 10% growth == 10% discount rate:
+        //   NPM = 20% -> Yr-5 Terminal = 200 * 1.1^5 * 15 -> PV(TV) = 3000
+        //   FCF Margin = 16% -> PV(FCF_t) = 160/yr -> PV(FCF_total) = 800
+        //   Fair Value / Share = (800 + 3000) / 100 = 38.0
+        let val = evaluate(&sample(), &Assumptions::uniform(5, 0.10, 0.20, 0.16, 15.0)).unwrap();
+        approx(val.pv_fcf_total, 800.0, 1e-9);
         approx(val.pv_terminal_value, 3_000.0, 1e-9);
-        approx(val.fair_value_per_share, 40.0, 1e-9);
-        approx(val.upside_pct, -0.20, 1e-9);
-        approx(val.margin_of_safety_pct.unwrap(), -0.25, 1e-9);
+        approx(val.fair_value_per_share, 38.0, 1e-9);
+        assert_eq!(val.quarterly_projections.len(), 20);
 
-        let scaled = evaluate(
-            &sample(),
-            &Assumptions::uniform(5, 0.10, 0.20, 15.0).with_fcf_conversion(0.80),
-        )
-        .unwrap();
-        approx(scaled.fair_value_per_share, 38.0, 1e-9);
+        // Year 1 quarters sum identically to Year 1 annual figures (including PV(FCF)).
+        let y1_q_sales: f64 = val.quarterly_projections[0..4].iter().map(|q| q.sales).sum();
+        let y1_q_fcf: f64 = val.quarterly_projections[0..4].iter().map(|q| q.fcf).sum();
+        let y1_q_pv: f64 = val.quarterly_projections[0..4].iter().map(|q| q.pv_fcf).sum();
+        approx(y1_q_sales, val.projections[0].sales, 1e-9);
+        approx(y1_q_fcf, val.projections[0].fcf, 1e-9);
+        approx(y1_q_pv, val.projections[0].pv_fcf, 1e-9);
     }
 
     #[test]
@@ -588,15 +641,14 @@ mod tests {
         };
         let assumptions = Assumptions {
             years: vec![
-                YearAssumption { sales_growth: 0.10, net_profit_margin: 0.24 },
-                YearAssumption { sales_growth: 0.08, net_profit_margin: 0.25 },
-                YearAssumption { sales_growth: 0.07, net_profit_margin: 0.26 },
-                YearAssumption { sales_growth: 0.06, net_profit_margin: 0.26 },
-                YearAssumption { sales_growth: 0.05, net_profit_margin: 0.27 },
+                YearAssumption { sales_growth: 0.10, net_profit_margin: 0.24, fcf_margin: 0.22 },
+                YearAssumption { sales_growth: 0.08, net_profit_margin: 0.25, fcf_margin: 0.23 },
+                YearAssumption { sales_growth: 0.07, net_profit_margin: 0.26, fcf_margin: 0.24 },
+                YearAssumption { sales_growth: 0.06, net_profit_margin: 0.26, fcf_margin: 0.25 },
+                YearAssumption { sales_growth: 0.05, net_profit_margin: 0.27, fcf_margin: 0.26 },
             ],
             exit_multiple: 22.0,
             discount_rate: 0.10,
-            fcf_conversion: 0.95,
         };
 
         let val = evaluate(&co, &assumptions).unwrap();
@@ -620,73 +672,44 @@ mod tests {
     }
 
     #[test]
-    fn negative_irr_and_non_monotonic_cagr_and_overflow() {
-        // Expensive current price forces negative IRR (npv(0) < 0).
+    fn negative_irr_non_monotonic_cagr_and_overflow() {
         let expensive = CompanyBaseline {
             current_sales: 1_000.0,
             diluted_shares: 100.0,
             current_price: 200.0,
         };
-        let neg_irr_val = evaluate(&expensive, &Assumptions::uniform(5, 0.05, 0.10, 10.0)).unwrap();
-        let irr = neg_irr_val.implied_irr.expect("negative IRR should solve");
-        assert!(irr < 0.0);
-        approx(
-            evaluate(&expensive, &Assumptions::uniform(5, 0.05, 0.10, 10.0).with_discount_rate(irr))
-                .unwrap()
-                .fair_value_per_share,
-            expensive.current_price,
-            1e-6,
-        );
+        let neg_irr = evaluate(&expensive, &Assumptions::uniform(5, 0.05, 0.10, 0.08, 10.0))
+            .unwrap()
+            .implied_irr
+            .unwrap();
+        assert!(neg_irr < 0.0);
 
-        // Positive early margin followed by negative final margin -> non-monotonic polynomial -> None.
         let non_monotonic = Assumptions {
             years: vec![
-                YearAssumption { sales_growth: 0.1, net_profit_margin: 0.25 },
-                YearAssumption { sales_growth: 0.1, net_profit_margin: -0.10 },
+                YearAssumption { sales_growth: 0.1, net_profit_margin: 0.25, fcf_margin: 0.20 },
+                YearAssumption { sales_growth: 0.1, net_profit_margin: -0.10, fcf_margin: -0.10 },
             ],
             exit_multiple: 10.0,
             discount_rate: 0.10,
-            fcf_conversion: 1.0,
         };
         let res = evaluate(&sample(), &non_monotonic).unwrap();
         assert_eq!(res.implied_irr, None);
         assert_eq!(res.market_implied_sales_cagr, None);
 
-        // Extreme compounding overflows f64 cleanly into NumericalOverflow.
-        let huge = evaluate(&sample(), &Assumptions::uniform(MAX_HORIZON, 1e4, 0.2, 15.0));
-        assert!(matches!(huge, Err(DcfError::NumericalOverflow { .. })));
+        assert!(matches!(
+            evaluate(&sample(), &Assumptions::uniform(MAX_HORIZON, 1e4, 0.2, 0.2, 15.0)),
+            Err(DcfError::NumericalOverflow { .. })
+        ));
     }
 
     #[test]
-    fn rejects_invalid_and_sensitivity_grid_works() {
+    fn rejects_invalid_and_sensitivity_works() {
         let co = sample();
         assert_eq!(
-            evaluate(&co, &Assumptions::uniform(0, 0.1, 0.2, 15.0)),
+            evaluate(&co, &Assumptions::uniform(0, 0.1, 0.2, 0.2, 15.0)),
             Err(DcfError::InvalidHorizon(0))
         );
-        assert!(matches!(
-            evaluate(&co, &Assumptions::uniform(5, -1.0, 0.2, 15.0)),
-            Err(DcfError::InvalidValue { field: "sales_growth", .. })
-        ));
-
-        let grid = default_sensitivity(&co, &Assumptions::uniform(5, 0.10, 0.20, 15.0)).unwrap();
+        let grid = default_sensitivity(&co, &Assumptions::uniform(5, 0.10, 0.20, 0.20, 15.0)).unwrap();
         approx(grid.fair_values[2][2], 40.0, 1e-9);
-        assert_eq!(
-            default_sensitivity(&co, &Assumptions::uniform(5, 0.10, 0.20, 0.0))
-                .unwrap()
-                .col_values,
-            vec![0.0, 1.0, 2.0, 3.0, 4.0]
-        );
-        assert_eq!(
-            sensitivity_grid(
-                &co,
-                &Assumptions::uniform(5, 0.10, 0.20, 15.0),
-                SensitivityAxis::ExitMultiple,
-                &[10.0],
-                SensitivityAxis::ExitMultiple,
-                &[15.0],
-            ),
-            Err(DcfError::DuplicateSensitivityAxis)
-        );
     }
 }

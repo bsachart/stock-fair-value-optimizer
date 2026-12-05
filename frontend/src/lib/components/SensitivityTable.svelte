@@ -9,13 +9,22 @@
     currency?: string;
     activeRowValue?: number;
     activeColValue?: number;
+    isUniformRow?: boolean;
   }
 
-  let { grid, currentPrice, currency = 'USD', activeRowValue, activeColValue }: Props = $props();
+  let {
+    grid,
+    currentPrice,
+    currency = 'USD',
+    activeRowValue,
+    activeColValue,
+    isUniformRow = true,
+  }: Props = $props();
 
   const AXIS_META: Record<SensitivityAxis, { label: string; short: string; fmt: (v: number) => string }> = {
     sales_growth: { label: 'Sales Growth', short: 'Growth', fmt: (v) => formatPct(v, 1) },
     net_profit_margin: { label: 'Net Profit Margin', short: 'NPM', fmt: (v) => formatPct(v, 1) },
+    fcf_margin: { label: 'FCF Margin', short: 'FCF%', fmt: (v) => formatPct(v, 1) },
     exit_multiple: { label: 'Exit P/E', short: 'P/E', fmt: (v) => formatMultiple(v) },
     discount_rate: { label: 'Discount Rate', short: 'Rate', fmt: (v) => formatPct(v, 1) },
   };
@@ -45,8 +54,12 @@
 
 <div class="card">
   <div class="card-head">
-    <h3>Sensitivity: Fair Value / Share</h3>
-    <span class="sub">{rowMeta.label} (rows) vs. {colMeta.label} (columns)</span>
+    <div>
+      <h3>Sensitivity: Fair Value / Share</h3>
+      <span class="sub">
+        {rowMeta.label} (rows) vs. {colMeta.label} (columns){#if !isUniformRow} &middot; uniform growth override{/if}
+      </span>
+    </div>
   </div>
   <div class="table-wrap">
     <table class="num-table">
@@ -63,7 +76,8 @@
           <tr>
             <td class="row-label">{rowMeta.fmt(rowVal)}</td>
             {#each grid.fair_values[r] as val, c}
-              {@const isActive = isMatch(rowVal, activeRowValue) && isMatch(grid.col_values[c], activeColValue)}
+              {@const isActive =
+                isUniformRow && isMatch(rowVal, activeRowValue) && isMatch(grid.col_values[c], activeColValue)}
               <td class={`cell ${cellTone(val)} ${isActive ? 'center' : ''}`}>
                 <div class="fv">{formatPrice(val, currency)}</div>
                 <div class="pct">{upsideLabel(val)}</div>
