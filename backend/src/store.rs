@@ -64,10 +64,7 @@ impl TickerAnalysis {
             .unwrap_or(snapshot.latest_npm);
         let npm = round_to(latest_q_npm.clamp(-0.50, 0.70), 3);
         let fcf_margin = round_to(npm / 4.0, 3);
-        let exit_multiple = round_to(
-            snapshot.current_pe.map(|pe| pe.clamp(10.0, 28.0)).unwrap_or(18.0),
-            1,
-        );
+        let exit_multiple = 15.0;
 
         let assumptions = Assumptions::uniform(horizon.max(1), growth, npm, fcf_margin, exit_multiple)
             .with_discount_rate(DEFAULT_DISCOUNT_RATE);
@@ -337,6 +334,7 @@ mod tests {
         assert_eq!(default.input.assumptions.years[0].sales_growth, 0.0);
         assert!((default.input.assumptions.years[0].net_profit_margin - 0.359).abs() < 1e-9);
         assert!((default.input.assumptions.years[0].fcf_margin - 0.090).abs() < 1e-9);
+        assert_eq!(default.input.assumptions.exit_multiple, 15.0);
         store.insert_analysis_if_absent(&default).unwrap();
 
         let mut custom = default.clone();
