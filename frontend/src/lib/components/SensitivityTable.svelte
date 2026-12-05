@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { formatMultiple, formatPct, formatPrice } from '../format';
+  import { formatMoneyM, formatMultiple, formatPct } from '../format';
   import type { SensitivityAxis } from '../types/SensitivityAxis';
   import type { SensitivityGrid } from '../types/SensitivityGrid';
 
   interface Props {
     grid: SensitivityGrid;
-    currentPrice: number;
+    dilutedSharesM: number;
+    marketCapM: number;
     currency?: string;
     activeRowValue?: number;
     activeColValue?: number;
@@ -15,7 +16,8 @@
 
   let {
     grid,
-    currentPrice,
+    dilutedSharesM,
+    marketCapM,
     currency = 'USD',
     activeRowValue,
     activeColValue,
@@ -38,9 +40,9 @@
     return active !== undefined && Math.abs(val - active) <= 1e-4;
   }
 
-  function cellTone(fairValue: number): string {
-    if (currentPrice <= 0 || !Number.isFinite(fairValue)) return 'cell-flat';
-    const diff = (fairValue - currentPrice) / currentPrice;
+  function cellTone(equityValueM: number): string {
+    if (marketCapM <= 0 || !Number.isFinite(equityValueM)) return 'cell-flat';
+    const diff = (equityValueM - marketCapM) / marketCapM;
     if (diff >= 0.2) return 'cell-strong-up';
     if (diff >= 0.05) return 'cell-up';
     if (diff <= -0.2) return 'cell-strong-down';
@@ -48,16 +50,16 @@
     return 'cell-flat';
   }
 
-  function upsideLabel(fairValue: number): string {
-    if (currentPrice <= 0 || !Number.isFinite(fairValue)) return 'N/A';
-    return formatPct((fairValue - currentPrice) / currentPrice, 0, true);
+  function upsideLabel(equityValueM: number): string {
+    if (marketCapM <= 0 || !Number.isFinite(equityValueM)) return 'N/A';
+    return formatPct((equityValueM - marketCapM) / marketCapM, 0, true);
   }
 </script>
 
 <div class={embedded ? '' : 'card'}>
   <div class="card-head">
     <div>
-      <h3>Sensitivity: Present Value / Share</h3>
+      <h3>Sensitivity: Present Equity Value</h3>
       <span class="sub">
         {rowMeta.label} (rows) vs. {colMeta.label} (columns){#if !isUniformRow} &middot; uniform growth override{/if}
       </span>
@@ -78,11 +80,12 @@
           <tr>
             <td class="row-label">{rowMeta.fmt(rowVal)}</td>
             {#each grid.fair_values[r] as val, c}
+              {@const equityM = val * dilutedSharesM}
               {@const isActive =
                 isUniformRow && isMatch(rowVal, activeRowValue) && isMatch(grid.col_values[c], activeColValue)}
-              <td class={`cell ${cellTone(val)} ${isActive ? 'center' : ''}`}>
-                <div class="fv">{formatPrice(val, currency)}</div>
-                <div class="pct">{upsideLabel(val)}</div>
+              <td class={`cell ${cellTone(equityM)} ${isActive ? 'center' : ''}`}>
+                <div class="fv">{formatMoneyM(equityM, currency)}</div>
+                <div class="pct">{upsideLabel(equityM)}</div>
               </td>
             {/each}
           </tr>

@@ -9,7 +9,6 @@
     formatMoneyM,
     formatMultiple,
     formatPct,
-    formatPrice,
     formatTableNum,
   } from "./lib/format";
   import {
@@ -139,15 +138,15 @@
         <span class="sticky-name">{snap.company_name}</span>
       </div>
       <div class="sticky-nums">
-        <span class="sticky-label">Present Value</span>
+        <span class="sticky-label">Present Equity Value</span>
         <strong class="sticky-val">
-          {formatPrice(val.fair_value_per_share, cur)}
+          {formatMoneyM(val.fair_equity_value, cur)}
         </strong>
         <span class={val.upside_pct >= 0 ? "pos" : "neg"}>
-          {formatPct(val.upside_pct, 1, true)} vs {formatPrice(
-            snap.current_price,
+          {formatPct(val.upside_pct, 1, true)} vs {formatMoneyM(
+            snap.market_cap_m,
             cur,
-          )}
+          )} mkt cap
         </span>
       </div>
     </div>
@@ -263,10 +262,13 @@
           ? "annual"
           : "quarterly"}
     {@const exitYear = baseYear + draft.assumptions.years.length}
-    {@const sharesLabel =
-      snap.diluted_shares_m >= 1000
-        ? `${(snap.diluted_shares_m / 1000).toFixed(2)}B`
-        : `${snap.diluted_shares_m.toFixed(0)}M`}
+    {@const pvSum = valuation.pv_fcf_total + valuation.pv_terminal_value}
+    {@const showPvShare =
+      valuation.pv_fcf_total >= 0 &&
+      valuation.pv_terminal_value >= 0 &&
+      pvSum > 0}
+    {@const pvFcfPct = showPvShare ? (valuation.pv_fcf_total / pvSum) * 100 : 0}
+    {@const pvTvPct = 100 - pvFcfPct}
 
     <main
       class={`content ${store.loadingTicker ? "is-loading" : ""}`}
@@ -284,7 +286,7 @@
           </div>
           <div class="meta-row">
             <span>
-              Price <strong>{formatPrice(snap.current_price, cur)}</strong>
+              Market Cap <strong>{formatMoneyM(snap.market_cap_m, cur)}</strong>
             </span>
             <span>
               Sales ({snap.baseline_period})
@@ -321,28 +323,26 @@
         </div>
 
         <div class="hero-pv">
-          <span class="kpi-label">Present Value / Share</span>
+          <span class="kpi-label">Present Equity Value</span>
           <div class="hero-nums">
             <span class="hero-fv">
-              {formatPrice(valuation.fair_value_per_share, cur)}
+              {formatMoneyM(valuation.fair_equity_value, cur)}
             </span>
             <span
               class={valuation.upside_pct >= 0
                 ? "pos hero-diff"
                 : "neg hero-diff"}
             >
-              {formatPct(valuation.upside_pct, 1, true)} vs {formatPrice(
-                snap.current_price,
+              {formatPct(valuation.upside_pct, 1, true)} vs {formatMoneyM(
+                snap.market_cap_m,
                 cur,
-              )}
+              )} market cap
             </span>
           </div>
           <div class="hero-breakdown">
             PV(FCF) <strong>{formatMoneyM(valuation.pv_fcf_total, cur)}</strong>
             + PV(Terminal)
             <strong>{formatMoneyM(valuation.pv_terminal_value, cur)}</strong>
-            = <strong>{formatMoneyM(valuation.fair_equity_value, cur)}</strong>
-            &divide; {sharesLabel} sh
           </div>
         </div>
       </section>
@@ -743,7 +743,7 @@
 
         <div class="proj-summary">
           <div class="summary-item">
-            <span>Total PV of FCF</span>
+            <span>Total PV of FCF{#if showPvShare} ({pvFcfPct.toFixed(0)}%){/if}</span>
             <strong>{formatMoneyM(valuation.pv_fcf_total, cur)}</strong>
           </div>
           <div class="summary-item">
@@ -751,7 +751,7 @@
             <strong>{formatMoneyM(valuation.terminal_value, cur)}</strong>
           </div>
           <div class="summary-item">
-            <span>PV of Terminal Value</span>
+            <span>PV of Terminal Value{#if showPvShare} ({pvTvPct.toFixed(0)}%){/if}</span>
             <strong>{formatMoneyM(valuation.pv_terminal_value, cur)}</strong>
           </div>
           <div class="summary-item summary-total">
@@ -806,7 +806,8 @@
         <ProjectionChart snapshot={snap} {valuation} {baseYear} />
         <SensitivityTable
           grid={sensitivity}
-          currentPrice={snap.current_price}
+          dilutedSharesM={snap.diluted_shares_m}
+          marketCapM={snap.market_cap_m}
           currency={cur}
           activeRowValue={valAvgGrowth}
           activeColValue={valuation.exit_multiple}

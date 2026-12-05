@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { formatMoneyM, formatPct, formatPrice } from '../format';
+  import { formatMoneyM } from '../format';
   import type { CompanySnapshot } from '../types/CompanySnapshot';
   import type { Valuation } from '../types/Valuation';
 
@@ -65,17 +65,6 @@
     }
     return out;
   });
-
-  const pvFcf = $derived(valuation.pv_fcf_total);
-  const pvTv = $derived(valuation.pv_terminal_value);
-  const canShowSplit = $derived(pvFcf >= 0 && pvTv >= 0 && pvFcf + pvTv > 0);
-  const fcfSharePct = $derived(canShowSplit ? (pvFcf / (pvFcf + pvTv)) * 100 : 0);
-  const tvSharePct = $derived(100 - fcfSharePct);
-  const sharesLabel = $derived(
-    snapshot.diluted_shares_m >= 1000
-      ? `${(snapshot.diluted_shares_m / 1000).toFixed(2)}B`
-      : `${snapshot.diluted_shares_m.toFixed(0)}M`
-  );
 
   const showLabel = (i: number, total: number) => {
     if (total <= 14) return true;
@@ -151,34 +140,6 @@
     {/each}
     </svg>
   </div>
-
-  <div class="pv-split">
-    <div class="pv-labels">
-      <span>
-        PV of FCF: <strong>{formatMoneyM(pvFcf, cur)}</strong>
-        {#if canShowSplit}({fcfSharePct.toFixed(0)}%){/if}
-      </span>
-      <span>
-        PV of Terminal Value: <strong>{formatMoneyM(pvTv, cur)}</strong>
-        {#if canShowSplit}({tvSharePct.toFixed(0)}%){/if}
-      </span>
-    </div>
-    {#if canShowSplit}
-      <div class="pv-bar">
-        <div class="pv-fcf" style="width: {fcfSharePct}%"></div>
-        <div class="pv-tv" style="width: {tvSharePct}%"></div>
-      </div>
-    {/if}
-    <div class="pv-bridge">
-      <span>
-        Fair Equity: <strong>{formatMoneyM(valuation.fair_equity_value, cur)}</strong>
-        &divide; {sharesLabel} sh = <strong>{formatPrice(valuation.fair_value_per_share, cur)}/sh</strong>
-      </span>
-      <span>
-        Avg. FCF Yield: <strong>{formatPct(valuation.avg_fcf_yield_on_price)}</strong>
-      </span>
-    </div>
-  </div>
 </div>
 
 <style>
@@ -198,21 +159,4 @@
   .dot.proj { background: #38bdf8; }
   .dot.fcf { background: #34d399; }
   .dot.neg { background: #fb7185; }
-  .pv-split { margin-top: 0.85rem; padding-top: 0.85rem; border-top: 1px solid var(--border); }
-  .pv-labels { display: flex; justify-content: space-between; font-size: 0.82rem; color: var(--muted); margin-bottom: 0.45rem; gap: 0.5rem; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
-  .pv-labels strong { color: var(--text); }
-  .pv-bar { display: flex; height: 7px; border-radius: 999px; overflow: hidden; background: var(--surface-2); }
-  .pv-fcf { background: #34d399; }
-  .pv-tv { background: #38bdf8; }
-  .pv-bridge {
-    margin-top: 0.6rem;
-    display: flex;
-    justify-content: space-between;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-    font-size: 0.8rem;
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-  }
-  .pv-bridge strong { color: var(--text); }
 </style>
