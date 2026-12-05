@@ -16,6 +16,8 @@ export interface SliderBounds {
   fcfMax: number;
   peMin: number;
   peMax: number;
+  discountMin: number;
+  discountMax: number;
 }
 
 export function avgOf(a: Assumptions, pick: (y: Assumptions['years'][number]) => number): number {
@@ -43,6 +45,7 @@ function computeSliderBounds(a: Assumptions): SliderBounds {
   const npm = avgOf(a, (y) => y.net_profit_margin) * 100;
   const fcf = avgOf(a, (y) => y.fcf_margin) * 100;
   const pe = a.exit_multiple;
+  const dr = a.discount_rate * 100;
   return {
     growthMin: Math.min(-15, Math.floor(g - 5)),
     growthMax: Math.max(40, Math.ceil(g + 5)),
@@ -52,6 +55,8 @@ function computeSliderBounds(a: Assumptions): SliderBounds {
     fcfMax: Math.max(55, Math.ceil(fcf + 5)),
     peMin: Math.min(5, Math.floor(pe)),
     peMax: Math.max(45, Math.ceil(pe + 5)),
+    discountMin: Math.min(4, Math.floor(dr - 2)),
+    discountMax: Math.max(25, Math.ceil(dr + 5)),
   };
 }
 
@@ -74,6 +79,8 @@ export function createWorkspaceStore() {
     fcfMax: 55,
     peMin: 5,
     peMax: 45,
+    discountMin: 4,
+    discountMax: 25,
   });
 
   let fetching = $state(false);

@@ -74,15 +74,6 @@
     if (clamped !== current) store.setHorizon(clamped);
   }
 
-  function handleDiscountInput(el: HTMLInputElement, currentPct: number) {
-    const parsed = parseFinite(el.value);
-    if (parsed === null || parsed <= -100 || parsed > 100) {
-      el.value = String(Number(currentPct.toFixed(1)));
-      return;
-    }
-    store.setDiscountRate(parsed);
-  }
-
   function handleYearCell(
     el: HTMLInputElement,
     index: number,
@@ -329,20 +320,6 @@
               />
               <em>yr ({snap.base_year + 1}&ndash;{exitYear})</em>
             </label>
-            <label>
-              <span>Discount</span>
-              <input
-                type="number"
-                step="0.5"
-                min="-99"
-                max="100"
-                aria-label="Annual discount rate percentage"
-                value={Number((draft.assumptions.discount_rate * 100).toFixed(1))}
-                onchange={(e) =>
-                  handleDiscountInput(e.currentTarget as HTMLInputElement, draft.assumptions.discount_rate * 100)}
-              />
-              <em>%</em>
-            </label>
           </div>
 
           {#if inputMode === 'uniform'}
@@ -495,6 +472,25 @@
             />
             <div class="hint">
               Trailing P/E: {formatMultiple(snap.current_pe)} &middot; {exitYear} Terminal Value: {formatMoneyM(valuation.terminal_value, cur)}
+            </div>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-head">
+              <span>Discount Rate <em class="role-tag">required annual return</em></span>
+              <strong>{formatPct(draft.assumptions.discount_rate)}</strong>
+            </div>
+            <input
+              type="range"
+              aria-label="Annual discount rate percentage"
+              min={store.sliderBounds.discountMin}
+              max={store.sliderBounds.discountMax}
+              step="0.5"
+              value={draft.assumptions.discount_rate * 100}
+              oninput={(e) => store.setDiscountRate(Number((e.currentTarget as HTMLInputElement).value))}
+            />
+            <div class="hint">
+              Default 10.0% &middot; Implied IRR at current price: {formatPct(valuation.implied_irr)}
             </div>
           </div>
         </div>
