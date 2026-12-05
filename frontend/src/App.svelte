@@ -4,6 +4,7 @@
   import DriverCard from "./lib/components/DriverCard.svelte";
   import ProjectionChart from "./lib/components/ProjectionChart.svelte";
   import SensitivityTable from "./lib/components/SensitivityTable.svelte";
+  import { isStaticMode } from "./lib/api";
   import {
     currencySymbol,
     formatMoneyM,
@@ -176,37 +177,41 @@
                 </span>
               {/if}
             </button>
-            <button
-              class="chip-del"
-              disabled={!!store.deletingTickers[item.ticker]}
-              aria-label={`Remove ${item.ticker}`}
-              title={`Remove ${item.ticker}`}
-              onclick={() => store.deleteTicker(item.ticker)}
-            >
-              &times;
-            </button>
+            {#if !isStaticMode}
+              <button
+                class="chip-del"
+                disabled={!!store.deletingTickers[item.ticker]}
+                aria-label={`Remove ${item.ticker}`}
+                title={`Remove ${item.ticker}`}
+                onclick={() => store.deleteTicker(item.ticker)}
+              >
+                &times;
+              </button>
+            {/if}
           </div>
         {/each}
       </nav>
     {/if}
 
-    <form class="fetch-form" onsubmit={handleFetch}>
-      <input
-        type="text"
-        bind:value={tickerInput}
-        placeholder="Ticker (AAPL, INTC...)"
-        maxlength="10"
-        disabled={store.fetching}
-        aria-label="Stock ticker to fetch"
-      />
-      <button
-        type="submit"
-        class="primary"
-        disabled={store.fetching || !tickerInput.trim()}
-      >
-        {store.fetching ? "Fetching..." : "Fetch"}
-      </button>
-    </form>
+    {#if !isStaticMode}
+      <form class="fetch-form" onsubmit={handleFetch}>
+        <input
+          type="text"
+          bind:value={tickerInput}
+          placeholder="Ticker (AAPL, INTC...)"
+          maxlength="10"
+          disabled={store.fetching}
+          aria-label="Stock ticker to fetch"
+        />
+        <button
+          type="submit"
+          class="primary"
+          disabled={store.fetching || !tickerInput.trim()}
+        >
+          {store.fetching ? "Fetching..." : "Fetch"}
+        </button>
+      </form>
+    {/if}
   </header>
 
   {#if store.errorMsg}

@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+#[cfg(feature = "server")]
 use ts_rs::TS;
 
 pub const DEFAULT_HORIZON: usize = 5;
@@ -15,8 +16,8 @@ pub const DEFAULT_DISCOUNT_RATE: f64 = 0.10;
 pub const MAX_HORIZON: usize = 100;
 
 /// `current_sales` and `diluted_shares` must share the same scale.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "server", derive(TS), ts(export))]
 pub struct CompanyBaseline {
     pub current_sales: f64,
     pub diluted_shares: f64,
@@ -24,8 +25,8 @@ pub struct CompanyBaseline {
 }
 
 /// Paired per-year decimal rates so growth, NPM, and FCF margin schedules always match in length.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "server", derive(TS), ts(export))]
 pub struct YearAssumption {
     pub sales_growth: f64,
     pub net_profit_margin: f64,
@@ -33,8 +34,8 @@ pub struct YearAssumption {
     pub fcf_margin: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "server", derive(TS), ts(export))]
 pub struct Assumptions {
     /// Length defines forecast horizon `N` (`1..=MAX_HORIZON`).
     pub years: Vec<YearAssumption>,
@@ -75,8 +76,8 @@ impl Assumptions {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "server", derive(TS), ts(export))]
 pub struct YearProjection {
     pub year: usize,
     pub sales: f64,
@@ -88,8 +89,8 @@ pub struct YearProjection {
     pub pv_fcf: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "server", derive(TS), ts(export))]
 pub struct Valuation {
     pub horizon: usize,
     pub discount_rate: f64,
@@ -109,9 +110,9 @@ pub struct Valuation {
     pub avg_fcf_yield_on_price: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "server", derive(TS), ts(export))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
 pub enum SensitivityAxis {
     /// Overrides all `N` forecast years uniformly.
     SalesGrowth,
@@ -123,8 +124,8 @@ pub enum SensitivityAxis {
     DiscountRate,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "server", derive(TS), ts(export))]
 pub struct SensitivityGrid {
     pub row_axis: SensitivityAxis,
     pub row_values: Vec<f64>,

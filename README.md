@@ -1,30 +1,42 @@
-# LLM Stock Fair Value
+# Stock Fair Value Optimizer
 
-Estimate the fair value of US stocks with human-controlled assumptions, LLM research assistance, deterministic Rust math, and a Svelte UI.
+Estimate the **Present Equity Value** of US stocks against their **Market Cap** with human-controlled assumptions, deterministic Rust DCF math, free SEC EDGAR filings, and a single-page Svelte UI.
+
+## Try It Online
+
+**Live Web Interface (GitHub Pages):** [https://bsachart.github.io/stock-fair-value-optimizer/](https://bsachart.github.io/stock-fair-value-optimizer/)
+
+- Runs the exact Rust DCF engine ([dcf.rs](backend/src/dcf.rs)) directly in your browser via **WebAssembly**.
+- Watchlist snapshots (`RDDT`, `AAPL`, `INTC`, `MSFT`, `NVDA`, `GOOGL`, `META`, `AMZN`) refresh automatically via GitHub Actions from SEC EDGAR and Yahoo Finance.
+- Your assumption edits and qualitative notes auto-save in browser `localStorage`.
+
+Run locally with `fairvalue serve` to fetch **any** US ticker on demand and persist to SQLite.
+
+---
 
 ## How It Works
 
-1. **Fetch verified fundamentals**: Rust pulls historical financials and latest 10-K text from SEC EDGAR (`data.sec.gov`) and the latest share price from Yahoo Finance.
-2. **Compute what the market is pricing**: Rust runs a deterministic reverse DCF to find the annual sales growth rate implied by today's share price.
-3. **Prefill assumptions with Gemini in Antigravity**: Antigravity reads the historical financials, market-implied growth, and 10-K excerpts (Business, Risk Factors, MD&A). It prefills N-year assumptions and lists concrete tailwinds and headwinds for each driver.
-4. **Adjust and value in the UI or CLI**: You review the headwinds and tailwinds, edit the three core assumptions, and inspect Fair Value per Share, Margin of Safety, Implied IRR, and sensitivity tables.
+1. **Fetch verified fundamentals**: Rust pulls up to 5 years of quarterly (`10-Q`) and annual (`10-K`) financials plus balance-sheet Cash & Debt from SEC EDGAR (`data.sec.gov`) and live market pricing from Yahoo Finance.
+2. **Model in one unified Financial Model**: Set uniform rates in the **All Years** column (slider or input) or override any individual year (`2027..2031`) directly on the same row, with **TTM** right beside Year 1.
+3. **Compare Present Equity Value vs. Market Cap**: Inspect `PV(FCF) + PV(Terminal Value)`, qualitative tailwinds/headwinds, the Annual Sales & FCF chart, the `Sales Growth × Exit P/E` sensitivity matrix, Enterprise Value & Debt, and 5-year Historical SEC filings.
+4. **Optional qualitative research**: Use Gemini in Antigravity to read SEC filings and import structured assumptions and tailwinds/headwinds via `fairvalue import-analysis`. The LLM never performs arithmetic—Rust computes every valuation number deterministically.
 
-The LLM never performs arithmetic. Rust computes every financial number deterministically.
+---
 
-## Valuation Model
+## Valuation Model (Levered-Equity DCF)
 
 ### Parameters
-- `N`: Forecast horizon in years (default: `5`).
-- `r`: Discount rate / required annual equity return (default: `10%`).
+- `N`: Forecast horizon in years (`1–15`, default `5`).
+- `r`: Discount rate / required annual return (default `10%`).
+- `M`: Year-`N` Exit P/E multiple applied to projected Year-`N` Net Income (default `15x`).
 - Baseline sales start from **TTM** (latest 4 contiguous SEC `10-Q`/`10-K` quarters) when available, falling back to the latest annual `10-K`.
 
-### Four Drivers (Prefilled, Auto-Saved on Edit)
-1. **Sales growth (`g_1 .. g_N`)**: Annual revenue growth for each forecast year.
-2. **Net profit margin (`npm_1 .. npm_N`)**: Net income as a percentage of sales (drives Year-`N` exit earnings).
-3. **FCF margin (`fcf_1 .. fcf_N`)**: Free Cash Flow as a percentage of sales (decoupled from NPM so capital-intensive companies never divide by near-zero net income).
-4. **Exit multiple (`M`)**: Year-`N` P/E multiple applied to projected Year-`N` Net Income.
+### Operating Drivers (Per-Year or Uniform, Auto-Saved)
+1. **Sales Growth (`g_1 .. g_N`)**: Annual revenue growth for each forecast year (default `0%` for new tickers).
+2. **Net Profit Margin (`npm_1 .. npm_N`)**: Net income as a percentage of sales (default: latest quarterly NPM; drives Year-`N` terminal earnings).
+3. **FCF Margin (`fcf_1 .. fcf_N`)**: Free Cash Flow as a percentage of sales (default: `NPM / 4`; decoupled from NPM so capital-intensive companies never divide by near-zero net income).
 
-### Formulas (Levered-Equity DCF)
+### Formulas
 
 For each year `t` from `1` to `N`:
 
@@ -38,45 +50,54 @@ PV(FCF_t)     = FCF_t / (1 + r)^t
 At Year `N`:
 
 ```text
-TerminalValue_N    = NetIncome_N * M
-PV(TerminalValue)  = TerminalValue_N / (1 + r)^N
-FairEquityValue    = sum(PV(FCF_1..N)) + PV(TerminalValue)
-FairValuePerShare  = FairEquityValue / DilutedShares
+TerminalValue_N      = NetIncome_N * M
+PV(TerminalValue)    = TerminalValue_N / (1 + r)^N
+PresentEquityValue   = sum(PV(FCF_1..N)) + PV(TerminalValue)
 ```
 
-Because Net Income, levered FCF, and Exit P/E are equity-level, this formula values equity directly at cost of equity `r`. Current Market Cap, Total Debt, Cash & Short-Term Investments, Enterprise Value (`Market Cap + Debt - Cash`), and Implied Fair EV are plotted alongside for leverage context.
+Current Market Cap, Total Debt, Cash & Short-Term Investments, and Enterprise Value (`Market Cap + Debt - Cash`) are shown alongside for balance-sheet context.
 
-### What the Market Is Pricing (Reverse DCF)
-
-Rust solves deterministically for two market-implied numbers:
-- **Implied Sales CAGR**: The constant annual sales growth rate over `N` years that sets `FairValuePerShare == CurrentPrice` (holding NPM, FCF margin, exit multiple, and `r` fixed).
-- **Implied IRR**: The annualized return earned if you buy at `CurrentPrice` and your projected cash flows and exit value occur.
+---
 
 ## Architecture
 
-Single Rust binary (CLI + embedded Axum HTTP server + SQLite) paired with a static Svelte SPA.
+Single Rust crate (`backend/`) compiled either as a native binary (CLI + Axum HTTP server + SQLite) or as WebAssembly (`dcf.rs` only) for GitHub Pages, paired with a Svelte 5 + TypeScript SPA (`frontend/`).
 
 ```text
 .
+├── .github/workflows/
+│   └── deploy-pages.yml     # Fetches watchlist, compiles dcf.rs -> WASM, deploys GitHub Pages
 ├── backend/                 # Rust crate (`fairvalue`)
 │   └── src/
-│       ├── main.rs          # CLI (`dcf`, `fetch`, `serve`)
-│       ├── edgar.rs         # SEC EDGAR JSON API + 10-K excerpts + Yahoo quote -> Snapshot
-│       ├── dcf.rs           # Pure deterministic DCF, Reverse DCF, IRR, sensitivity grid
-│       ├── store.rs         # SQLite persistence for snapshots, agent notes, and human overrides
+│       ├── main.rs          # CLI (`dcf`, `fetch`, `import-analysis`, `export-static`, `serve`)
+│       ├── edgar.rs         # SEC EDGAR XBRL JSON (5Y 10-Q/10-K + cash/debt) & Yahoo Finance quote
+│       ├── dcf.rs           # Pure deterministic DCF & sensitivity grid (shared by native + WASM)
+│       ├── wasm.rs          # WebAssembly entry point (`--no-default-features --features wasm`)
+│       ├── store.rs         # SQLite persistence for snapshots and analyses
 │       └── server.rs        # Axum JSON API + static Svelte asset serving
-└── frontend/                # Svelte SPA (Vite + TypeScript)
-    └── src/                 # Interactive assumptions editor, cash-flow chart, sensitivity grid
+└── frontend/                # Svelte 5 + Vite + TypeScript SPA
+    └── src/
+        ├── App.svelte       # Single-page Financial Model, Hero, Notes, Historical SEC tables
+        └── lib/
+            ├── api.ts       # Dual-mode client: local `/api/*` or static GitHub Pages + WASM
+            ├── types/       # Auto-generated from Rust `serde` structs via `ts-rs`
+            └── components/  # ProjectionChart, SensitivityTable, CapitalStructureCard, DriverCard
 ```
 
-### Deep Module Boundaries
-- `edgar`: Hides SEC CIK lookup, XBRL tag fallback, TTM/annual alignment, and 10-K section extraction behind one `fetch_snapshot(ticker)` call.
-- `dcf`: Pure functions with zero I/O. Takes `(Snapshot, Assumptions)` and returns `Valuation`.
-- `store`: Hides SQLite schema and queries behind save/load methods for snapshots, Antigravity-generated analyses, and valuation runs.
+---
 
-## Quick Start
+## Quick Start (Local Mode — Fetch Any US Ticker)
 
-### 1. Build the Svelte UI
+### 1. Configure SEC EDGAR User-Agent
+
+Create `.env` from `.env.example` and set your contact string (required by SEC EDGAR):
+
+```bash
+cp .env.example .env
+# SEC_USER_AGENT="StockFairValueOptimizer you@example.com"
+```
+
+### 2. Build the Svelte UI
 
 ```bash
 cd frontend
@@ -84,25 +105,41 @@ npm install
 npm run build
 ```
 
-### 2. Run the Rust CLI or Web UI
+### 3. Run the Web UI or CLI
 
 ```bash
-# Fetch live SEC EDGAR 10-K financials + Yahoo price for a ticker
-cargo run --manifest-path backend/Cargo.toml -- fetch AAPL
-
 # Start the local web UI + JSON API on http://127.0.0.1:3000
 cargo run --manifest-path backend/Cargo.toml -- serve --port 3000
+
+# Fetch live SEC EDGAR 10-Q/10-K financials + Yahoo Finance quote into SQLite
+cargo run --manifest-path backend/Cargo.toml -- fetch RDDT
 
 # Run a standalone DCF calculation from the terminal
 cargo run --manifest-path backend/Cargo.toml -- dcf \
   --ticker AAPL --sales 391000 --shares 15400 --price 225 \
-  --years 5 --sales-growth 0.08 --npm 0.26 --fcf-margin 0.25 --exit-multiple 22
+  --years 5 --sales-growth 0.08 --npm 0.26 --fcf-margin 0.20 --exit-multiple 15
 
-# Import Gemini/Antigravity prefilled assumptions and tailwinds/headwinds JSON
-cargo run --manifest-path backend/Cargo.toml -- import-analysis AAPL --file analysis.json
+# Import prefilled assumptions and qualitative notes JSON
+cargo run --manifest-path backend/Cargo.toml -- import-analysis RDDT --file analysis.json
+
+# Export static JSON snapshots (used by GitHub Pages workflow)
+cargo run --manifest-path backend/Cargo.toml -- export-static \
+  --tickers RDDT,AAPL,INTC,MSFT --out frontend/public/data
 ```
 
-### 3. Verify and Export TypeScript Types
+---
+
+## GitHub Pages Deployment
+
+The workflow in [.github/workflows/deploy-pages.yml](.github/workflows/deploy-pages.yml) builds and deploys automatically on push to `main`, on weekday mornings, or on manual dispatch:
+
+1. In your GitHub repo, open **Settings → Pages → Build and deployment** and set **Source** to **GitHub Actions**.
+2. *(Optional)* Add a repository variable `SEC_USER_AGENT` under **Settings → Secrets and variables → Actions → Variables** with your contact email (e.g. `StockFairValueOptimizer you@example.com`).
+3. Edit `DEFAULT_WATCHLIST` in `.github/workflows/deploy-pages.yml` (or pass custom tickers via **Actions → Deploy to GitHub Pages → Run workflow**) to customize the hosted watchlist.
+
+---
+
+## Verification
 
 ```bash
 cargo test --manifest-path backend/Cargo.toml
@@ -110,11 +147,4 @@ cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings
 cd frontend && npm run check && npm run build
 ```
 
-Running `cargo test` automatically regenerates TypeScript types from Rust `serde` structs into `frontend/src/lib/types/` via `ts-rs`.
-
-## Configuration
-
-Set this environment variable in `.env` (see `.env.example`):
-- `SEC_USER_AGENT`: Contact string required by SEC EDGAR (for example, `FairValueApp you@example.com`).
-
-No LLM API key is required in the backend when running analysis through Gemini in Antigravity.
+Running `cargo test` automatically regenerates TypeScript definitions from Rust `serde` structs into `frontend/src/lib/types/` via `ts-rs`.

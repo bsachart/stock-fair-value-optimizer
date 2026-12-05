@@ -11,7 +11,7 @@ use fairvalue::dcf::{
     Valuation, YearAssumption, default_sensitivity, evaluate,
 };
 use fairvalue::edgar::{CompanySnapshot, fetch_snapshot, normalize_ticker};
-use fairvalue::server::{AppState, build_router, validate_workspace};
+use fairvalue::server::{AppState, TickerSummary, build_router, validate_workspace};
 use fairvalue::store::{AnalysisInput, Store, TickerAnalysis};
 
 const DEFAULT_DB: &str = "data/fairvalue.db";
@@ -51,6 +51,19 @@ enum Cmd {
         db: PathBuf,
         #[arg(long, default_value = "frontend/dist")]
         static_dir: PathBuf,
+    },
+    /// Export static JSON data (`index.json` + `tickers/*.json`) for GitHub Pages deployment.
+    ExportStatic {
+        /// Comma-separated watchlist tickers to fetch live (ignored when `--from-db` is set).
+        #[arg(long, default_value = "RDDT,AAPL,INTC,MSFT,NVDA,GOOGL,META,AMZN")]
+        tickers: String,
+        #[arg(long, default_value = "frontend/public/data")]
+        out: PathBuf,
+        #[arg(long, default_value = DEFAULT_DB)]
+        db: PathBuf,
+        /// Export tickers already saved in SQLite without hitting SEC EDGAR / Yahoo Finance.
+        #[arg(long)]
+        from_db: bool,
     },
 }
 
@@ -106,6 +119,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         Cmd::Fetch { ticker, db, json } => run_fetch(&ticker, &db, json).await,
         Cmd::ImportAnalysis { ticker, file, db } => run_import(&ticker, &file, &db),
         Cmd::Serve { port, db, static_dir } => run_serve(port, &db, static_dir).await,
+        Cmd::ExportStatic { tickers, out, db, from_db } => {
+            run_export_static(&tickers, &out, &db, from_db).await
+        }
     }
 }
 
@@ -199,6 +215,84 @@ async fn run_serve(port: u16, db: &Path, static_dir: PathBuf) -> Result<(), Box<
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("fairvalue listening on http://{addr} (db: {})", db.display());
     axum::serve(listener, app).await?;
+    Ok(())
+}
+
+async fn run_export_static(
+    tickers_csv: &str,
+    out_dir: &Path,
+    db: &Path,
+    from_db: bool,
+) -> Result<(), Box<dyn Error>> {
+    let tickers_dir = out_dir.join("tickers");
+    std::fs::create_dir_all(&tickers_dir)?;
+
+    let mut workspaces = Vec::new();
+    if from_db {
+        let store = Store::open(db)?;
+        for rec in store.list_records()? {
+            let analysis = rec.analysis.unwrap_or_else(|| {
+                TickerAnalysis::default_from_snapshot(&rec.snapshot, DEFAULT_HORIZON)
+            });
+            match validate_workspace(rec.snapshot, analysis, false) {
+                Ok(ws) => workspaces.push(ws),
+                Err(err) => eprintln!("skipping invalid DB record: {err}"),
+            }
+        }
+    } else {
+        let ua = sec_user_agent()?;
+        let symbols: Vec<&str> = tickers_csv
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        for (idx, raw) in symbols.iter().enumerate() {
+            if idx > 0 {
+                // Respect SEC EDGAR rate limits (<= 10 req/s).
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            match fetch_snapshot(raw, &ua).await {
+                Ok(snapshot) => {
+                    let analysis = TickerAnalysis::default_from_snapshot(&snapshot, DEFAULT_HORIZON);
+                    match validate_workspace(snapshot, analysis, false) {
+                        Ok(ws) => {
+                            println!(
+                                "Exported {} -> Present Equity Value ${:.1}B vs Market Cap ${:.1}B",
+                                ws.snapshot.ticker,
+                                ws.valuation.fair_equity_value / 1e3,
+                                ws.snapshot.market_cap_m / 1e3,
+                            );
+                            workspaces.push(ws);
+                        }
+                        Err(err) => eprintln!("warning: valuation failed for {raw}: {err}"),
+                    }
+                }
+                Err(err) => eprintln!("warning: failed to fetch {raw}: {err}"),
+            }
+        }
+    }
+
+    if workspaces.is_empty() {
+        return Err("no tickers exported; check watchlist or SEC_USER_AGENT".into());
+    }
+
+    let mut summaries = Vec::with_capacity(workspaces.len());
+    for ws in &workspaces {
+        let ticker_file = tickers_dir.join(format!("{}.json", ws.snapshot.ticker));
+        std::fs::write(&ticker_file, serde_json::to_string(ws)?)?;
+        summaries.push(TickerSummary {
+            ticker: ws.snapshot.ticker.clone(),
+            company_name: ws.snapshot.company_name.clone(),
+            current_price: ws.snapshot.current_price,
+            fair_value_per_share: Some(ws.valuation.fair_value_per_share),
+            upside_pct: Some(ws.valuation.upside_pct),
+            source: ws.analysis.input.source.clone(),
+            updated_at: ws.analysis.updated_at.clone(),
+        });
+    }
+
+    std::fs::write(out_dir.join("index.json"), serde_json::to_string_pretty(&summaries)?)?;
+    println!("Wrote {} tickers to {}", summaries.len(), out_dir.display());
     Ok(())
 }
 
