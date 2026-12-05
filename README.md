@@ -1,1 +1,91 @@
-# llm-benchmark-on-financial-earnings
+# LLM Stock Fair Value
+
+Estimate the fair value of US stocks with human-controlled assumptions, LLM research assistance, deterministic Rust math, and a Svelte UI.
+
+## How It Works
+
+1. **Fetch verified fundamentals**: Rust pulls historical financials and latest 10-K text from SEC EDGAR (`data.sec.gov`) and the latest share price from Yahoo Finance.
+2. **Compute what the market is pricing**: Rust runs a deterministic reverse DCF to find the annual sales growth rate implied by today's share price.
+3. **Prefill assumptions with Gemini in Antigravity**: Antigravity reads the historical financials, market-implied growth, and 10-K excerpts (Business, Risk Factors, MD&A). It prefills N-year assumptions and lists concrete tailwinds and headwinds for each driver.
+4. **Adjust and value in the UI or CLI**: You review the headwinds and tailwinds, edit the three core assumptions, and inspect Fair Value per Share, Margin of Safety, Implied IRR, and sensitivity tables.
+
+The LLM never performs arithmetic. Rust computes every financial number deterministically.
+
+## Valuation Model
+
+### Parameters
+- `N`: Forecast horizon in years (default: `5`).
+- `r`: Discount rate / required annual return (default: `10%`).
+- `FCF conversion`: Ratio of Free Cash Flow to Net Income (`FCF / Net Income`), prefilled from the company's 3-year historical median and editable.
+
+### Three Core Drivers (LLM-Prefilled, Human-Edited)
+1. **Sales growth (`g_1 .. g_N`)**: Annual revenue growth for each forecast year.
+2. **Net profit margin (`npm_1 .. npm_N`)**: Net income as a percentage of sales for each forecast year.
+3. **Exit multiple (`M`)**: Year-`N` P/E multiple applied to projected Year-`N` Net Income.
+
+### Formulas (Equity-Level DCF)
+
+For each year `t` from `1` to `N`:
+
+```text
+Sales_t       = Sales_{t-1} * (1 + g_t)
+NetIncome_t   = Sales_t * npm_t
+FCF_t         = NetIncome_t * FCF_conversion
+PV(FCF_t)     = FCF_t / (1 + r)^t
+```
+
+At Year `N`:
+
+```text
+TerminalValue_N    = NetIncome_N * M
+PV(TerminalValue)  = TerminalValue_N / (1 + r)^N
+FairEquityValue    = sum(PV(FCF_1..N)) + PV(TerminalValue)
+FairValuePerShare  = FairEquityValue / DilutedShares
+```
+
+Because Net Income and Exit P/E are already equity-level (after interest expense), this formula values equity directly without WACC or EV-to-equity adjustments. Current cash, debt, and net cash are displayed alongside for balance-sheet context.
+
+### What the Market Is Pricing (Reverse DCF)
+
+Rust solves deterministically for two market-implied numbers:
+- **Implied Sales CAGR**: The constant annual sales growth rate over `N` years that sets `FairValuePerShare == CurrentPrice` (holding baseline NPM, FCF conversion, exit multiple, and `r` fixed).
+- **Implied IRR**: The annualized return earned if you buy at `CurrentPrice` and your projected cash flows and exit value occur.
+
+## Architecture
+
+Single Rust binary (CLI + embedded Axum HTTP server + SQLite) paired with a static Svelte SPA.
+
+```text
+.
+├── backend/                 # Rust crate (`fairvalue`)
+│   └── src/
+│       ├── main.rs          # CLI (`dcf`, `fetch`, `serve`)
+│       ├── edgar.rs         # SEC EDGAR JSON API + 10-K excerpts + Yahoo quote -> Snapshot
+│       ├── dcf.rs           # Pure deterministic DCF, Reverse DCF, IRR, sensitivity grid
+│       ├── store.rs         # SQLite persistence for snapshots, agent notes, and human overrides
+│       └── server.rs        # Axum JSON API + static Svelte asset serving
+└── frontend/                # Svelte SPA (Vite + TypeScript)
+    └── src/                 # Interactive assumptions editor, cash-flow chart, sensitivity grid
+```
+
+### Deep Module Boundaries
+- `edgar`: Hides SEC CIK lookup, XBRL tag fallback, TTM/annual alignment, and 10-K section extraction behind one `fetch_snapshot(ticker)` call.
+- `dcf`: Pure functions with zero I/O. Takes `(Snapshot, Assumptions)` and returns `Valuation`.
+- `store`: Hides SQLite schema and queries behind save/load methods for snapshots, Antigravity-generated analyses, and valuation runs.
+
+## Commands (Planned)
+
+```bash
+# Run a valuation from the terminal and save it to SQLite
+fairvalue run AAPL --years 5 --discount-rate 0.10
+
+# Start the local web UI and API (serves Svelte UI + JSON API)
+fairvalue serve --port 3000
+```
+
+## Configuration
+
+Set this environment variable in `.env` (see `.env.example`):
+- `SEC_USER_AGENT`: Contact string required by SEC EDGAR (for example, `FairValueApp you@example.com`).
+
+No LLM API key is required in the backend when running analysis through Gemini in Antigravity.
