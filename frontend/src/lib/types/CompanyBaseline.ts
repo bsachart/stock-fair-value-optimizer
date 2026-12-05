@@ -2,6 +2,5 @@
 
 /**
  * `current_sales` and `diluted_shares` must share the same scale.
- * `current_price` is always per share.
  */
 export type CompanyBaseline = { current_sales: number, diluted_shares: number, current_price: number, };

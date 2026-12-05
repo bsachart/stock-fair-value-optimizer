@@ -11,11 +11,10 @@ upside_pct: number,
  */
 margin_of_safety_pct: number | null, 
 /**
- * Unique annualized return when buying at `current_price` for single-sign-change cash flows.
+ * Unique annualized return when buying at `current_price` (requires single sign change).
  */
 implied_irr: number | null, 
 /**
- * Constant annual sales growth over `N` years that equates fair value to `current_price`,
- * holding net profit margins, exit multiple, discount rate, and FCF conversion fixed.
+ * Constant annual sales growth over `N` years that sets fair value equal to `current_price`.
  */
 market_implied_sales_cagr: number | null, };

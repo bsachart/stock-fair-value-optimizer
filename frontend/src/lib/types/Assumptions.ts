@@ -3,7 +3,7 @@ import type { YearAssumption } from "./YearAssumption";
 
 export type Assumptions = { 
 /**
- * Length defines the forecast horizon `N` (`1..=MAX_HORIZON`).
+ * Length defines forecast horizon `N` (`1..=MAX_HORIZON`).
  */
 years: Array<YearAssumption>, 
 /**

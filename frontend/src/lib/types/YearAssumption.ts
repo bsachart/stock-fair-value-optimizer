@@ -2,6 +2,5 @@
 
 /**
  * Paired per-year rates so growth and margin schedules can never differ in length.
- * Values are decimals (for example, `0.08` for 8%).
  */
 export type YearAssumption = { sales_growth: number, net_profit_margin: number, };

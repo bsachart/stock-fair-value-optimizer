@@ -2,15 +2,4 @@
 import type { Assumptions } from "./Assumptions";
 import type { DriverNotes } from "./DriverNotes";
 
-/**
- * Saved assumptions and qualitative driver analysis for one ticker.
- */
-export type TickerAnalysis = { ticker: string, updated_at: string, 
-/**
- * Origin of the current assumptions (for example, `"default"`, `"gemini-antigravity"`, `"human"`).
- */
-source: string, assumptions: Assumptions, 
-/**
- * Optional prefilled assumptions preserved so the user can reset edits back to the prefill.
- */
-prefilled_assumptions: Assumptions | null, sales_growth_notes: DriverNotes, npm_notes: DriverNotes, exit_multiple_notes: DriverNotes, market_pricing_summary: string, };
+export type TickerAnalysis = { ticker: string, updated_at: string, source: string, assumptions: Assumptions, prefilled_assumptions: Assumptions | null, sales_growth_notes: DriverNotes, npm_notes: DriverNotes, exit_multiple_notes: DriverNotes, market_pricing_summary: string, };

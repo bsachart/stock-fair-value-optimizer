@@ -2,7 +2,4 @@
 import type { AnnualFinancials } from "./AnnualFinancials";
 import type { FilingMeta } from "./FilingMeta";
 
-/**
- * Verified company fundamentals and live market quote used to anchor DCF runs.
- */
 export type CompanySnapshot = { ticker: string, company_name: string, cik: string, currency: string, fetched_at: string, current_price: number, diluted_shares_m: number, market_cap_m: number, current_sales_m: number, latest_net_income_m: number, latest_npm: number, median_fcf_conversion: number, historical_sales_cagr: number | null, current_pe: number | null, cash_m: number | null, total_debt_m: number | null, net_cash_m: number | null, latest_10k: FilingMeta | null, annual_history: Array<AnnualFinancials>, };

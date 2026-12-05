@@ -4,7 +4,4 @@ import type { SensitivityGrid } from "./SensitivityGrid";
 import type { TickerAnalysis } from "./TickerAnalysis";
 import type { Valuation } from "./Valuation";
 
-/**
- * Complete hydrated payload returned to the Svelte UI for a single ticker.
- */
 export type TickerWorkspace = { snapshot: CompanySnapshot, analysis: TickerAnalysis, valuation: Valuation, sensitivity: SensitivityGrid, };
