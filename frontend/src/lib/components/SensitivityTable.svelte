@@ -1,14 +1,34 @@
 <script lang="ts">
+  import { formatMultiple, formatPct, formatPrice } from '../format';
+  import type { SensitivityAxis } from '../types/SensitivityAxis';
   import type { SensitivityGrid } from '../types/SensitivityGrid';
 
   interface Props {
     grid: SensitivityGrid;
     currentPrice: number;
+    currency?: string;
+    activeRowValue?: number;
+    activeColValue?: number;
   }
 
-  let { grid, currentPrice }: Props = $props();
+  let { grid, currentPrice, currency = 'USD', activeRowValue, activeColValue }: Props = $props();
+
+  const AXIS_META: Record<SensitivityAxis, { label: string; short: string; fmt: (v: number) => string }> = {
+    sales_growth: { label: 'Sales Growth', short: 'Growth', fmt: (v) => formatPct(v, 1) },
+    net_profit_margin: { label: 'Net Profit Margin', short: 'NPM', fmt: (v) => formatPct(v, 1) },
+    exit_multiple: { label: 'Exit P/E', short: 'P/E', fmt: (v) => formatMultiple(v) },
+    discount_rate: { label: 'Discount Rate', short: 'Rate', fmt: (v) => formatPct(v, 1) },
+  };
+
+  const rowMeta = $derived(AXIS_META[grid.row_axis]);
+  const colMeta = $derived(AXIS_META[grid.col_axis]);
+
+  function isMatch(val: number, active: number | undefined): boolean {
+    return active !== undefined && Math.abs(val - active) <= 1e-4;
+  }
 
   function cellTone(fairValue: number): string {
+    if (currentPrice <= 0 || !Number.isFinite(fairValue)) return 'cell-flat';
     const diff = (fairValue - currentPrice) / currentPrice;
     if (diff >= 0.2) return 'cell-strong-up';
     if (diff >= 0.05) return 'cell-up';
@@ -16,33 +36,37 @@
     if (diff <= -0.05) return 'cell-down';
     return 'cell-flat';
   }
+
+  function upsideLabel(fairValue: number): string {
+    if (currentPrice <= 0 || !Number.isFinite(fairValue)) return 'N/A';
+    return formatPct((fairValue - currentPrice) / currentPrice, 0, true);
+  }
 </script>
 
 <div class="card">
   <div class="card-head">
     <h3>Sensitivity: Fair Value / Share</h3>
-    <span class="sub">Sales Growth (rows) vs. Exit P/E (columns)</span>
+    <span class="sub">{rowMeta.label} (rows) vs. {colMeta.label} (columns)</span>
   </div>
   <div class="table-wrap">
     <table class="num-table">
       <thead>
         <tr>
-          <th>Growth \ P/E</th>
+          <th>{rowMeta.short} \ {colMeta.short}</th>
           {#each grid.col_values as col}
-            <th>{col.toFixed(1)}x</th>
+            <th>{colMeta.fmt(col)}</th>
           {/each}
         </tr>
       </thead>
       <tbody>
         {#each grid.row_values as rowVal, r}
           <tr>
-            <td class="row-label">{(rowVal * 100).toFixed(1)}%</td>
+            <td class="row-label">{rowMeta.fmt(rowVal)}</td>
             {#each grid.fair_values[r] as val, c}
-              {@const upside = ((val - currentPrice) / currentPrice) * 100}
-              {@const isCenter = r === Math.floor(grid.row_values.length / 2) && c === Math.floor(grid.col_values.length / 2)}
-              <td class={`cell ${cellTone(val)} ${isCenter ? 'center' : ''}`}>
-                <div class="fv">${val.toFixed(2)}</div>
-                <div class="pct">{upside >= 0 ? '+' : ''}{upside.toFixed(0)}%</div>
+              {@const isActive = isMatch(rowVal, activeRowValue) && isMatch(grid.col_values[c], activeColValue)}
+              <td class={`cell ${cellTone(val)} ${isActive ? 'center' : ''}`}>
+                <div class="fv">{formatPrice(val, currency)}</div>
+                <div class="pct">{upsideLabel(val)}</div>
               </td>
             {/each}
           </tr>
@@ -53,31 +77,12 @@
 </div>
 
 <style>
-  .sub {
-    font-size: 0.78rem;
-    color: var(--muted);
-  }
-  .row-label {
-    font-weight: 600;
-    color: var(--muted);
-  }
-  .cell {
-    text-align: right;
-    border-radius: 4px;
-    padding: 0.45rem 0.55rem;
-  }
-  .cell.center {
-    outline: 2px solid #e2e8f0;
-    outline-offset: -2px;
-  }
-  .fv {
-    font-weight: 600;
-    font-size: 0.88rem;
-  }
-  .pct {
-    font-size: 0.72rem;
-    opacity: 0.85;
-  }
+  .sub { font-size: 0.78rem; color: var(--muted); }
+  .row-label { font-weight: 600; color: var(--muted); }
+  .cell { text-align: right; border-radius: 4px; padding: 0.45rem 0.55rem; }
+  .cell.center { outline: 2px solid #e2e8f0; outline-offset: -2px; }
+  .fv { font-weight: 600; font-size: 0.88rem; }
+  .pct { font-size: 0.72rem; opacity: 0.85; }
   .cell-strong-up { background: rgba(16, 185, 129, 0.25); color: #6ee7b7; }
   .cell-up { background: rgba(16, 185, 129, 0.12); color: #a7f3d0; }
   .cell-flat { background: rgba(148, 163, 184, 0.1); color: var(--text); }

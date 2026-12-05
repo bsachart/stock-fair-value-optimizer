@@ -1,33 +1,40 @@
-export function fmtPrice(val: number | null | undefined, currency = "USD"): string {
-  if (val == null || !Number.isFinite(val)) return "N/A";
-  const prefix = currency === "USD" ? "$" : `${currency} `;
-  return `${prefix}${val.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+export function formatMoneyM(millions: number | null, currency = 'USD'): string {
+  if (millions === null || !Number.isFinite(millions)) return 'N/A';
+  const sign = millions < 0 ? '-' : '';
+  const abs = Math.abs(millions);
+  const sym = currencySymbol(currency);
+  if (abs >= 1_000_000) return `${sign}${sym}${(abs / 1_000_000).toFixed(2)}T`;
+  if (abs >= 1_000) return `${sign}${sym}${(abs / 1_000).toFixed(1)}B`;
+  return `${sign}${sym}${abs.toFixed(0)}M`;
 }
 
-export function fmtPct(val: number | null | undefined, signed = false): string {
-  if (val == null || !Number.isFinite(val)) return "N/A";
-  const pct = val * 100;
-  const sign = signed && pct > 0 ? "+" : "";
-  return `${sign}${pct.toFixed(1)}%`;
+export function formatPrice(price: number | null, currency = 'USD'): string {
+  if (price === null || !Number.isFinite(price)) return 'N/A';
+  const sign = price < 0 ? '-' : '';
+  return `${sign}${currencySymbol(currency)}${Math.abs(price).toFixed(2)}`;
 }
 
-export function fmtMultiple(val: number | null | undefined): string {
-  if (val == null || !Number.isFinite(val)) return "N/A";
-  return `${val.toFixed(1)}x`;
+export function formatPct(rate: number | null, digits = 1, signed = false): string {
+  if (rate === null || !Number.isFinite(rate)) return 'N/A';
+  const pct = rate * 100;
+  const prefix = signed && pct > 0 ? '+' : '';
+  return `${prefix}${pct.toFixed(digits)}%`;
 }
 
-/** Format a value already normalized in millions (`$M`). */
-export function fmtMillions(val: number | null | undefined): string {
-  if (val == null || !Number.isFinite(val)) return "N/A";
-  const abs = Math.abs(val);
-  const sign = val < 0 ? "-" : "";
-  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}T`;
-  if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(1)}B`;
-  return `${sign}$${abs.toFixed(0)}M`;
+export function formatMultiple(mult: number | null): string {
+  if (mult === null || !Number.isFinite(mult)) return 'N/A';
+  return `${mult.toFixed(1)}x`;
 }
 
-export function fmtSharesM(val: number | null | undefined): string {
-  if (val == null || !Number.isFinite(val)) return "N/A";
-  if (val >= 1_000) return `${(val / 1_000).toFixed(2)}B`;
-  return `${val.toFixed(1)}M`;
+function currencySymbol(currency: string): string {
+  switch (currency.toUpperCase()) {
+    case 'USD':
+      return '$';
+    case 'EUR':
+      return '€';
+    case 'GBP':
+      return '£';
+    default:
+      return `${currency} `;
+  }
 }

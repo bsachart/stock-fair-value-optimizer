@@ -15,6 +15,6 @@ margin_of_safety_pct: number | null,
  */
 implied_irr: number | null, 
 /**
- * Constant annual sales growth over `N` years that sets fair value equal to `current_price`.
+ * Unique constant annual sales growth over `N` years that sets fair value equal to `current_price`.
  */
 market_implied_sales_cagr: number | null, };

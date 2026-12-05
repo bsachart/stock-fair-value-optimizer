@@ -5,18 +5,29 @@ import type { TickerSummary } from './types/TickerSummary';
 import type { TickerWorkspace } from './types/TickerWorkspace';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (init?.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (init?.headers) {
+    Object.assign(headers, init.headers);
+  }
+
   const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...init?.headers },
     ...init,
+    headers,
   });
 
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
-    try {
-      const body = (await res.json()) as { error?: string };
-      if (body.error) message = body.error;
-    } catch {
-      // keep status fallback
+    const text = (await res.text()).trim();
+    if (text) {
+      try {
+        const body = JSON.parse(text) as { error?: string };
+        message = body.error || text;
+      } catch {
+        message = text;
+      }
     }
     throw new Error(message);
   }
@@ -26,21 +37,29 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  listTickers: () => request<TickerSummary[]>('/api/tickers'),
-  fetchTicker: (ticker: string) =>
-    request<TickerWorkspace>(`/api/tickers/${encodeURIComponent(ticker)}/fetch`, { method: 'POST' }),
-  getTicker: (ticker: string) =>
-    request<TickerWorkspace>(`/api/tickers/${encodeURIComponent(ticker)}`),
-  updateAnalysis: (ticker: string, body: AnalysisInput) =>
+  listTickers: (signal?: AbortSignal) => request<TickerSummary[]>('/api/tickers', { signal }),
+  fetchTicker: (ticker: string, signal?: AbortSignal) =>
+    request<TickerWorkspace>(`/api/tickers/${encodeURIComponent(ticker)}/fetch`, {
+      method: 'POST',
+      signal,
+    }),
+  getTicker: (ticker: string, signal?: AbortSignal) =>
+    request<TickerWorkspace>(`/api/tickers/${encodeURIComponent(ticker)}`, { signal }),
+  updateAnalysis: (ticker: string, body: AnalysisInput, signal?: AbortSignal) =>
     request<TickerWorkspace>(`/api/tickers/${encodeURIComponent(ticker)}/analysis`, {
       method: 'PUT',
       body: JSON.stringify(body),
+      signal,
     }),
-  deleteTicker: (ticker: string) =>
-    request<void>(`/api/tickers/${encodeURIComponent(ticker)}`, { method: 'DELETE' }),
-  evaluateDcf: (body: EvaluateRequest) =>
+  deleteTicker: (ticker: string, signal?: AbortSignal) =>
+    request<void>(`/api/tickers/${encodeURIComponent(ticker)}`, {
+      method: 'DELETE',
+      signal,
+    }),
+  evaluateDcf: (body: EvaluateRequest, signal?: AbortSignal) =>
     request<EvaluateResponse>('/api/dcf/evaluate', {
       method: 'POST',
       body: JSON.stringify(body),
+      signal,
     }),
 };

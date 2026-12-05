@@ -1,10 +1,10 @@
-//! Axum HTTP API and static Svelte SPA server.
+//! Axum HTTP API, shared workspace validation, and static Svelte SPA serving.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -14,15 +14,11 @@ use tower_http::services::{ServeDir, ServeFile};
 use ts_rs::TS;
 
 use crate::dcf::{
-    Assumptions, CompanyBaseline, DcfError, SensitivityGrid, Valuation, default_sensitivity,
-    evaluate,
+    Assumptions, CompanyBaseline, DEFAULT_HORIZON, DcfError, SensitivityGrid, Valuation,
+    default_sensitivity, evaluate,
 };
-use crate::edgar::{CompanySnapshot, EdgarError, fetch_snapshot};
-use crate::store::{
-    AnalysisInput, Store, StoreError, TickerAnalysis, TickerSummary, TickerWorkspace,
-};
-
-const DEFAULT_HORIZON: usize = 5;
+use crate::edgar::{CompanySnapshot, EdgarError, fetch_snapshot, normalize_ticker};
+use crate::store::{AnalysisInput, Store, StoreError, TickerAnalysis};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -37,6 +33,28 @@ impl AppState {
             sec_user_agent,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TickerSummary {
+    pub ticker: String,
+    pub company_name: String,
+    pub current_price: f64,
+    pub fair_value_per_share: Option<f64>,
+    pub upside_pct: Option<f64>,
+    pub market_implied_sales_cagr: Option<f64>,
+    pub source: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TickerWorkspace {
+    pub snapshot: CompanySnapshot,
+    pub analysis: TickerAnalysis,
+    pub valuation: Valuation,
+    pub sensitivity: SensitivityGrid,
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
@@ -57,6 +75,7 @@ pub struct EvaluateResponse {
 enum ApiError {
     BadRequest(String),
     NotFound(String),
+    Unprocessable(String),
     Upstream(String),
     Internal(String),
 }
@@ -66,6 +85,7 @@ impl IntoResponse for ApiError {
         let (status, error) = match self {
             Self::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             Self::NotFound(m) => (StatusCode::NOT_FOUND, m),
+            Self::Unprocessable(m) => (StatusCode::UNPROCESSABLE_ENTITY, m),
             Self::Upstream(m) => (StatusCode::BAD_GATEWAY, m),
             Self::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
         };
@@ -81,28 +101,61 @@ impl From<DcfError> for ApiError {
 
 impl From<StoreError> for ApiError {
     fn from(e: StoreError) -> Self {
-        Self::Internal(e.to_string())
+        eprintln!("store error: {e}");
+        Self::Internal("internal database error".to_string())
     }
 }
 
 impl From<EdgarError> for ApiError {
     fn from(e: EdgarError) -> Self {
         match e {
-            EdgarError::InvalidTicker(_) | EdgarError::MissingUserAgent => Self::BadRequest(e.to_string()),
+            EdgarError::InvalidTicker(_) => Self::BadRequest(e.to_string()),
             EdgarError::TickerNotFound(_) => Self::NotFound(e.to_string()),
+            EdgarError::MissingData { .. } | EdgarError::UnsupportedCurrency { .. } => {
+                Self::Unprocessable(e.to_string())
+            }
+            EdgarError::MissingUserAgent => Self::Internal(e.to_string()),
             other => Self::Upstream(other.to_string()),
         }
     }
 }
 
+/// Validate both active and optional prefilled assumptions against `snapshot` before saving.
+pub fn validate_workspace(
+    snapshot: CompanySnapshot,
+    analysis: TickerAnalysis,
+) -> Result<TickerWorkspace, DcfError> {
+    let baseline = snapshot.baseline();
+    if let Some(prefilled) = &analysis.input.prefilled_assumptions {
+        evaluate(&baseline, prefilled)?;
+        default_sensitivity(&baseline, prefilled)?;
+    }
+    let valuation = evaluate(&baseline, &analysis.input.assumptions)?;
+    let sensitivity = default_sensitivity(&baseline, &analysis.input.assumptions)?;
+    Ok(TickerWorkspace {
+        snapshot,
+        analysis,
+        valuation,
+        sensitivity,
+    })
+}
+
 pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin([
+            HeaderValue::from_static("http://localhost:5173"),
+            HeaderValue::from_static("http://127.0.0.1:5173"),
+        ])
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+        .allow_headers([header::CONTENT_TYPE]);
+
     let api = Router::new()
         .route("/api/tickers", get(list_tickers))
         .route("/api/tickers/{ticker}/fetch", post(fetch_ticker))
         .route("/api/tickers/{ticker}", get(get_ticker).delete(delete_ticker))
         .route("/api/tickers/{ticker}/analysis", put(update_analysis))
         .route("/api/dcf/evaluate", post(evaluate_dcf))
-        .layer(CorsLayer::permissive())
+        .layer(cors)
         .with_state(state);
 
     match static_dir {
@@ -114,8 +167,55 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
     }
 }
 
+async fn run_blocking<T, F>(f: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, ApiError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| {
+            eprintln!("blocking task join error: {e}");
+            ApiError::Internal("internal server error".to_string())
+        })?
+}
+
 async fn list_tickers(State(state): State<AppState>) -> Result<Json<Vec<TickerSummary>>, ApiError> {
-    Ok(Json(state.store.list_tickers()?))
+    let store = Arc::clone(&state.store);
+    let summaries = run_blocking(move || {
+        let records = store.list_records()?;
+        let mut out = Vec::with_capacity(records.len());
+        for rec in records {
+            let (fv, upside, cagr, source) = match rec.analysis {
+                Some(a) => match evaluate(&rec.snapshot.baseline(), &a.input.assumptions) {
+                    Ok(v) => (
+                        Some(v.fair_value_per_share),
+                        Some(v.upside_pct),
+                        v.market_implied_sales_cagr,
+                        a.input.source,
+                    ),
+                    Err(err) => {
+                        eprintln!("saved analysis DCF error for {}: {err}", rec.snapshot.ticker);
+                        (None, None, None, a.input.source)
+                    }
+                },
+                None => (None, None, None, "snapshot".to_string()),
+            };
+            out.push(TickerSummary {
+                ticker: rec.snapshot.ticker,
+                company_name: rec.snapshot.company_name,
+                current_price: rec.snapshot.current_price,
+                fair_value_per_share: fv,
+                upside_pct: upside,
+                market_implied_sales_cagr: cagr,
+                source,
+                updated_at: rec.updated_at,
+            });
+        }
+        Ok(out)
+    })
+    .await?;
+    Ok(Json(summaries))
 }
 
 async fn fetch_ticker(
@@ -123,21 +223,39 @@ async fn fetch_ticker(
     Path(ticker): Path<String>,
 ) -> Result<Json<TickerWorkspace>, ApiError> {
     let snapshot = fetch_snapshot(&ticker, &state.sec_user_agent).await?;
-    state.store.save_snapshot(&snapshot)?;
-    let analysis = load_or_create_analysis(&state.store, &snapshot)?;
-    Ok(Json(hydrate(snapshot, analysis)?))
+    let store = Arc::clone(&state.store);
+    let ws = run_blocking(move || {
+        store.save_snapshot(&snapshot)?;
+        let default = TickerAnalysis::default_from_snapshot(&snapshot, DEFAULT_HORIZON);
+        store.insert_analysis_if_absent(&default)?;
+        let analysis = store.get_analysis(&snapshot.ticker)?.unwrap_or(default);
+        Ok(validate_workspace(snapshot, analysis)?)
+    })
+    .await?;
+    Ok(Json(ws))
 }
 
 async fn get_ticker(
     State(state): State<AppState>,
     Path(ticker): Path<String>,
 ) -> Result<Json<TickerWorkspace>, ApiError> {
-    let snapshot = state
-        .store
-        .get_snapshot(&ticker)?
-        .ok_or_else(|| ApiError::NotFound(format!("ticker `{}` has not been fetched yet", ticker.trim().to_uppercase())))?;
-    let analysis = load_or_create_analysis(&state.store, &snapshot)?;
-    Ok(Json(hydrate(snapshot, analysis)?))
+    let sym = normalize_ticker(&ticker)?;
+    let store = Arc::clone(&state.store);
+    let ws = run_blocking(move || {
+        let snapshot = store
+            .get_snapshot(&sym)?
+            .ok_or_else(|| ApiError::NotFound(format!("ticker `{sym}` has not been fetched yet")))?;
+        // Pure read: compute default in memory if absent without mutating SQLite.
+        let analysis = store
+            .get_analysis(&sym)?
+            .unwrap_or_else(|| TickerAnalysis::default_from_snapshot(&snapshot, DEFAULT_HORIZON));
+        validate_workspace(snapshot, analysis).map_err(|e| {
+            eprintln!("corrupt stored analysis for {sym}: {e}");
+            ApiError::Internal("stored analysis failed valuation".to_string())
+        })
+    })
+    .await?;
+    Ok(Json(ws))
 }
 
 async fn update_analysis(
@@ -145,54 +263,47 @@ async fn update_analysis(
     Path(ticker): Path<String>,
     Json(input): Json<AnalysisInput>,
 ) -> Result<Json<TickerWorkspace>, ApiError> {
-    let snapshot = state
-        .store
-        .get_snapshot(&ticker)?
-        .ok_or_else(|| ApiError::NotFound(format!("ticker `{}` has not been fetched yet", ticker.trim().to_uppercase())))?;
-
-    let analysis = TickerAnalysis::from_input(snapshot.ticker.clone(), input);
-    let workspace = hydrate(snapshot, analysis)?;
-    state.store.save_analysis(&workspace.analysis)?;
-    Ok(Json(workspace))
+    if input.source.trim().is_empty() {
+        return Err(ApiError::BadRequest("source must be non-empty".into()));
+    }
+    let sym = normalize_ticker(&ticker)?;
+    let store = Arc::clone(&state.store);
+    let ws = run_blocking(move || {
+        let snapshot = store
+            .get_snapshot(&sym)?
+            .ok_or_else(|| ApiError::NotFound(format!("ticker `{sym}` has not been fetched yet")))?;
+        let analysis = TickerAnalysis::from_input(snapshot.ticker.clone(), input);
+        let workspace = validate_workspace(snapshot, analysis)?;
+        store.save_analysis(&workspace.analysis)?;
+        Ok(workspace)
+    })
+    .await?;
+    Ok(Json(ws))
 }
 
 async fn delete_ticker(
     State(state): State<AppState>,
     Path(ticker): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    if state.store.delete_ticker(&ticker)? {
+    let sym = normalize_ticker(&ticker)?;
+    let store = Arc::clone(&state.store);
+    let key = sym.clone();
+    let deleted = run_blocking(move || Ok(store.delete_ticker(&key)?)).await?;
+    if deleted {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(ApiError::NotFound(format!("ticker `{}` not found", ticker.trim().to_uppercase())))
+        Err(ApiError::NotFound(format!("ticker `{sym}` not found")))
     }
 }
 
 async fn evaluate_dcf(Json(req): Json<EvaluateRequest>) -> Result<Json<EvaluateResponse>, ApiError> {
-    let valuation = evaluate(&req.baseline, &req.assumptions)?;
-    let sensitivity = default_sensitivity(&req.baseline, &req.assumptions)?;
-    Ok(Json(EvaluateResponse { valuation, sensitivity }))
-}
-
-fn load_or_create_analysis(store: &Store, snapshot: &CompanySnapshot) -> Result<TickerAnalysis, StoreError> {
-    match store.get_analysis(&snapshot.ticker)? {
-        Some(existing) => Ok(existing),
-        None => {
-            let default = TickerAnalysis::default_from_snapshot(snapshot, DEFAULT_HORIZON);
-            store.save_analysis(&default)?;
-            Ok(default)
-        }
-    }
-}
-
-fn hydrate(snapshot: CompanySnapshot, analysis: TickerAnalysis) -> Result<TickerWorkspace, DcfError> {
-    let valuation = evaluate(&snapshot.baseline(), &analysis.input.assumptions)?;
-    let sensitivity = default_sensitivity(&snapshot.baseline(), &analysis.input.assumptions)?;
-    Ok(TickerWorkspace {
-        snapshot,
-        analysis,
-        valuation,
-        sensitivity,
+    let resp = run_blocking(move || {
+        let valuation = evaluate(&req.baseline, &req.assumptions)?;
+        let sensitivity = default_sensitivity(&req.baseline, &req.assumptions)?;
+        Ok(EvaluateResponse { valuation, sensitivity })
     })
+    .await?;
+    Ok(Json(resp))
 }
 
 #[cfg(test)]
@@ -229,6 +340,25 @@ mod tests {
         let state = AppState::new(store, "FairValueTest test@example.com".into());
         let ws = get_ticker(State(state.clone()), Path("aapl".into())).await.unwrap().0;
         assert_eq!(ws.analysis.input.assumptions.horizon(), 5);
+        // GET must remain read-only and not write an analysis row.
+        assert!(state.store.get_analysis("AAPL").unwrap().is_none());
+
+        // Reject invalid prefilled_assumptions.
+        let bad_prefill = update_analysis(
+            State(state.clone()),
+            Path("AAPL".into()),
+            Json(AnalysisInput {
+                source: "human".into(),
+                assumptions: Assumptions::uniform(5, 0.08, 0.26, 22.0),
+                prefilled_assumptions: Some(Assumptions::uniform(0, 0.08, 0.26, 22.0)),
+                sales_growth_notes: DriverNotes::default(),
+                npm_notes: DriverNotes::default(),
+                exit_multiple_notes: DriverNotes::default(),
+                market_pricing_summary: String::new(),
+            }),
+        )
+        .await;
+        assert!(matches!(bad_prefill, Err(ApiError::BadRequest(_))));
 
         let updated = update_analysis(
             State(state.clone()),
@@ -246,8 +376,10 @@ mod tests {
         .await
         .unwrap()
         .0;
-
         assert!((updated.valuation.fair_value_per_share - 162.18).abs() < 0.05);
-        assert_eq!(delete_ticker(State(state), Path("AAPL".into())).await.unwrap(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            delete_ticker(State(state), Path("AAPL".into())).await.unwrap(),
+            StatusCode::NO_CONTENT
+        );
     }
 }

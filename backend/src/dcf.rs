@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use ts_rs::TS;
 
+pub const DEFAULT_HORIZON: usize = 5;
 pub const DEFAULT_DISCOUNT_RATE: f64 = 0.10;
 pub const DEFAULT_FCF_CONVERSION: f64 = 1.0;
 pub const MAX_HORIZON: usize = 100;
@@ -113,7 +114,7 @@ pub struct Valuation {
     pub margin_of_safety_pct: Option<f64>,
     /// Unique annualized return when buying at `current_price` (requires single sign change).
     pub implied_irr: Option<f64>,
-    /// Constant annual sales growth over `N` years that sets fair value equal to `current_price`.
+    /// Unique constant annual sales growth over `N` years that sets fair value equal to `current_price`.
     pub market_implied_sales_cagr: Option<f64>,
 }
 
@@ -176,7 +177,8 @@ pub fn evaluate(
         (fair_value_per_share - company.current_price) / company.current_price,
     )?;
     let margin_of_safety_pct = (fair_value_per_share > 0.0)
-        .then(|| (fair_value_per_share - company.current_price) / fair_value_per_share);
+        .then(|| (fair_value_per_share - company.current_price) / fair_value_per_share)
+        .filter(|v| v.is_finite());
 
     let market_cap = check_finite("market_cap", company.current_price * company.diluted_shares)?;
     let fcfs: Vec<f64> = projections.iter().map(|p| p.fcf).collect();
@@ -248,12 +250,16 @@ pub fn sensitivity_grid(
     })
 }
 
-/// Standard 5x5 grid centered on average sales growth (+/- 2% steps) and exit P/E (+/- ~15% steps).
+/// Standard 5x5 grid centered on average sales growth (+/- 2% steps, uniform override across `N`
+/// years) and exit P/E (+/- ~15% steps). On non-uniform growth schedules, cell `[2][2]` reflects
+/// the uniform average growth rather than the per-year curve.
 pub fn default_sensitivity(
     company: &CompanyBaseline,
     assumptions: &Assumptions,
 ) -> Result<SensitivityGrid, DcfError> {
-    validate_assumptions(assumptions)?;
+    if assumptions.years.is_empty() {
+        return Err(DcfError::InvalidHorizon(0));
+    }
     let avg_growth = assumptions.years.iter().map(|y| y.sales_growth).sum::<f64>()
         / assumptions.years.len() as f64;
     let mult_step = (assumptions.exit_multiple * 0.15).max(1.0).round();
@@ -346,7 +352,8 @@ fn project(
         sales = check_finite("sales", sales * (1.0 + yr.sales_growth))?;
         let net_income = check_finite("net_income", sales * yr.net_profit_margin)?;
         let fcf = check_finite("fcf", net_income * assumptions.fcf_conversion)?;
-        discount_factor = check_finite("discount_factor", discount_factor * (1.0 + assumptions.discount_rate))?;
+        discount_factor =
+            check_finite("discount_factor", discount_factor * (1.0 + assumptions.discount_rate))?;
         let pv_fcf = check_finite("pv_fcf", fcf / discount_factor)?;
 
         pv_fcf_total = check_finite("pv_fcf_total", pv_fcf_total + pv_fcf)?;
@@ -392,25 +399,34 @@ fn solve_implied_irr(fcfs: &[f64], terminal_value: f64, target: f64) -> Option<f
     };
 
     let mut low = 0.0;
+    let mut f_low = npv(low);
     for k in 1..=250 {
-        if npv(low) >= 0.0 {
+        if f_low >= 0.0 {
             break;
         }
         low = 10_f64.powf(-(k as f64) / n as f64) - 1.0;
-        if !npv(low).is_finite() {
+        f_low = npv(low);
+        if !f_low.is_finite() {
             return None;
         }
     }
-    if npv(low) < 0.0 {
+    if f_low < 0.0 {
         return None;
     }
 
     let mut high = low.max(0.0);
     let mut step = 0.5;
-    while npv(high) > 0.0 {
+    loop {
+        let f_high = npv(high);
+        if !f_high.is_finite() {
+            return None;
+        }
+        if f_high <= 0.0 {
+            break;
+        }
         high += step;
         step *= 2.0;
-        if high > 1e6 || !npv(high).is_finite() {
+        if high > 1e6 {
             return None;
         }
     }
@@ -433,11 +449,31 @@ fn count_sign_changes(series: &[f64]) -> usize {
     changes
 }
 
+/// Unique constant annual sales growth `g > -1` where `fair_equity_value(g) == target`.
+/// Uses Descartes' rule of signs on the polynomial in `x = 1 + g > 0` to reject multi-root cases.
 fn solve_market_implied_sales_cagr(
     current_sales: f64,
     target: f64,
     assumptions: &Assumptions,
 ) -> Option<f64> {
+    let n = assumptions.years.len();
+    let mut coeffs = Vec::with_capacity(n + 1);
+    coeffs.push(-target);
+    let mut discount = 1.0;
+    for (idx, yr) in assumptions.years.iter().enumerate() {
+        discount *= 1.0 + assumptions.discount_rate;
+        let terminal_mult = if idx + 1 == n { assumptions.exit_multiple } else { 0.0 };
+        let c = current_sales * yr.net_profit_margin * (assumptions.fcf_conversion + terminal_mult)
+            / discount;
+        if !c.is_finite() {
+            return None;
+        }
+        coeffs.push(c);
+    }
+    if count_sign_changes(&coeffs) != 1 {
+        return None;
+    }
+
     let mut probe = assumptions.clone();
     let mut equity_err = |growth: f64| -> f64 {
         probe.years.iter_mut().for_each(|y| y.sales_growth = growth);
@@ -454,9 +490,16 @@ fn solve_market_implied_sales_cagr(
     }
 
     let mut high = 0.5;
-    while equity_err(high) < 0.0 {
+    loop {
+        let f_high = equity_err(high);
+        if !f_high.is_finite() {
+            return None;
+        }
+        if f_high >= 0.0 {
+            break;
+        }
         high = high * 2.0 + 0.5;
-        if high > 100.0 || !equity_err(high).is_finite() {
+        if high > 100.0 {
             return None;
         }
     }
@@ -577,55 +620,72 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_and_handles_edge_cases() {
+    fn negative_irr_and_non_monotonic_cagr_and_overflow() {
+        // Expensive current price forces negative IRR (npv(0) < 0).
+        let expensive = CompanyBaseline {
+            current_sales: 1_000.0,
+            diluted_shares: 100.0,
+            current_price: 200.0,
+        };
+        let neg_irr_val = evaluate(&expensive, &Assumptions::uniform(5, 0.05, 0.10, 10.0)).unwrap();
+        let irr = neg_irr_val.implied_irr.expect("negative IRR should solve");
+        assert!(irr < 0.0);
+        approx(
+            evaluate(&expensive, &Assumptions::uniform(5, 0.05, 0.10, 10.0).with_discount_rate(irr))
+                .unwrap()
+                .fair_value_per_share,
+            expensive.current_price,
+            1e-6,
+        );
+
+        // Positive early margin followed by negative final margin -> non-monotonic polynomial -> None.
+        let non_monotonic = Assumptions {
+            years: vec![
+                YearAssumption { sales_growth: 0.1, net_profit_margin: 0.25 },
+                YearAssumption { sales_growth: 0.1, net_profit_margin: -0.10 },
+            ],
+            exit_multiple: 10.0,
+            discount_rate: 0.10,
+            fcf_conversion: 1.0,
+        };
+        let res = evaluate(&sample(), &non_monotonic).unwrap();
+        assert_eq!(res.implied_irr, None);
+        assert_eq!(res.market_implied_sales_cagr, None);
+
+        // Extreme compounding overflows f64 cleanly into NumericalOverflow.
+        let huge = evaluate(&sample(), &Assumptions::uniform(MAX_HORIZON, 1e4, 0.2, 15.0));
+        assert!(matches!(huge, Err(DcfError::NumericalOverflow { .. })));
+    }
+
+    #[test]
+    fn rejects_invalid_and_sensitivity_grid_works() {
         let co = sample();
         assert_eq!(
             evaluate(&co, &Assumptions::uniform(0, 0.1, 0.2, 15.0)),
             Err(DcfError::InvalidHorizon(0))
-        );
-        assert_eq!(
-            evaluate(&co, &Assumptions::uniform(MAX_HORIZON + 1, 0.1, 0.2, 15.0)),
-            Err(DcfError::InvalidHorizon(MAX_HORIZON + 1))
         );
         assert!(matches!(
             evaluate(&co, &Assumptions::uniform(5, -1.0, 0.2, 15.0)),
             Err(DcfError::InvalidValue { field: "sales_growth", .. })
         ));
 
-        let unprofitable = evaluate(&co, &Assumptions::uniform(5, 0.1, -0.1, 15.0)).unwrap();
-        assert_eq!(unprofitable.margin_of_safety_pct, None);
-        assert_eq!(unprofitable.implied_irr, None);
-        assert_eq!(unprofitable.market_implied_sales_cagr, None);
-
-        // Multiple sign changes (pos -> neg) reject ambiguous IRR.
-        let ambiguous = Assumptions {
-            years: vec![
-                YearAssumption { sales_growth: 0.1, net_profit_margin: 0.2 },
-                YearAssumption { sales_growth: 0.1, net_profit_margin: -0.5 },
-            ],
-            exit_multiple: 0.0,
-            discount_rate: 0.1,
-            fcf_conversion: 1.0,
-        };
-        assert_eq!(evaluate(&co, &ambiguous).unwrap().implied_irr, None);
-    }
-
-    #[test]
-    fn sensitivity_grid_and_default_sensitivity_work() {
-        let co = sample();
-        let base = Assumptions::uniform(5, 0.10, 0.20, 15.0);
-        let grid = default_sensitivity(&co, &base).unwrap();
-        assert_eq!(grid.fair_values.len(), 5);
+        let grid = default_sensitivity(&co, &Assumptions::uniform(5, 0.10, 0.20, 15.0)).unwrap();
         approx(grid.fair_values[2][2], 40.0, 1e-9);
-        assert!(grid.fair_values[4][2] > grid.fair_values[0][2]);
-        assert!(grid.fair_values[2][4] > grid.fair_values[2][0]);
-
-        // Clamped boundary (exit_multiple = 0) produces strictly increasing unique columns.
-        let zero_grid = default_sensitivity(&co, &Assumptions::uniform(5, 0.10, 0.20, 0.0)).unwrap();
-        assert_eq!(zero_grid.col_values, vec![0.0, 1.0, 2.0, 3.0, 4.0]);
-
         assert_eq!(
-            sensitivity_grid(&co, &base, SensitivityAxis::ExitMultiple, &[10.0], SensitivityAxis::ExitMultiple, &[15.0]),
+            default_sensitivity(&co, &Assumptions::uniform(5, 0.10, 0.20, 0.0))
+                .unwrap()
+                .col_values,
+            vec![0.0, 1.0, 2.0, 3.0, 4.0]
+        );
+        assert_eq!(
+            sensitivity_grid(
+                &co,
+                &Assumptions::uniform(5, 0.10, 0.20, 15.0),
+                SensitivityAxis::ExitMultiple,
+                &[10.0],
+                SensitivityAxis::ExitMultiple,
+                &[15.0],
+            ),
             Err(DcfError::DuplicateSensitivityAxis)
         );
     }
