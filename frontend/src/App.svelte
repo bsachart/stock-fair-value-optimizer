@@ -18,10 +18,26 @@
 
   let tickerInput = $state('');
   let cadence = $state<'annual' | 'quarterly'>('annual');
+  let inputMode = $state<'uniform' | 'by-year'>('uniform');
+  let lastTickerMode = $state<string | null>(null);
 
   onMount(() => {
     store.refreshList(true);
     return () => store.destroy();
+  });
+
+  // Automatically open By Year mode when switching to a ticker with a custom per-year curve.
+  $effect(() => {
+    const t = store.workspace?.snapshot.ticker ?? null;
+    const d = store.draft;
+    if (t && d && t !== lastTickerMode) {
+      lastTickerMode = t;
+      const uniform =
+        isUniformField(d.assumptions, (y) => y.sales_growth) &&
+        isUniformField(d.assumptions, (y) => y.net_profit_margin) &&
+        isUniformField(d.assumptions, (y) => y.fcf_margin);
+      inputMode = uniform ? 'uniform' : 'by-year';
+    }
   });
 
   function parseFinite(raw: string): number | null {
@@ -163,6 +179,8 @@
         : snap.annual_history.length > 0
           ? 'annual'
           : 'quarterly'}
+    {@const exitYear = snap.base_year + draft.assumptions.years.length}
+    {@const sbcPctOfSales = snap.latest_sbc_m !== null && snap.current_sales_m > 0 ? snap.latest_sbc_m / snap.current_sales_m : null}
 
     <main
       class={`content ${store.loadingTicker ? 'is-loading' : ''}`}
@@ -173,14 +191,20 @@
           <div class="title-line">
             <h2>{snap.ticker}</h2>
             <span class="co-name">{snap.company_name}</span>
-            <span class="base-pill">{snap.baseline_period} Baseline</span>
+            <span class="base-pill">{snap.baseline_period} {snap.base_year}</span>
           </div>
           <div class="meta-row">
             <span>Price: <strong>{formatPrice(snap.current_price, cur)}</strong></span>
             <span>Sales ({snap.baseline_period}): <strong>{formatMoneyM(snap.current_sales_m, cur)}</strong></span>
+            <span>SBC: <strong>{formatMoneyM(snap.latest_sbc_m, cur)}</strong>{#if sbcPctOfSales !== null} ({formatPct(sbcPctOfSales)}){/if}</span>
             <span>P/E: <strong>{formatMultiple(snap.current_pe)}</strong></span>
             <span>EV: <strong>{formatMoneyM(snap.enterprise_value_m, cur)}</strong></span>
-            {#if snap.latest_10k && isSafeHttpUrl(snap.latest_10k.url)}
+            {#if snap.latest_filing && isSafeHttpUrl(snap.latest_filing.url)}
+              <a href={snap.latest_filing.url} target="_blank" rel="noopener noreferrer">
+                {snap.latest_filing.form} ({snap.latest_filing.filing_date}) &nearr;
+              </a>
+            {/if}
+            {#if snap.latest_10k && snap.latest_10k.url !== snap.latest_filing?.url && isSafeHttpUrl(snap.latest_10k.url)}
               <a href={snap.latest_10k.url} target="_blank" rel="noopener noreferrer">
                 10-K ({snap.latest_10k.filing_date}) &nearr;
               </a>
@@ -257,9 +281,11 @@
             <span class="sub">vs {growthPct.toFixed(1)}% modeled</span>
           </div>
           <div class="kpi">
-            <span class="kpi-label">Year-{valuation.horizon} Terminal Value</span>
-            <span class="kpi-val">{formatMoneyM(valuation.terminal_value, cur)}</span>
-            <span class="sub">at {formatMultiple(valuation.exit_multiple)} P/E</span>
+            <span class="kpi-label">Adj. FCF Yield (ex-SBC)</span>
+            <span class="kpi-val">{formatPct(valuation.avg_fcf_yield_on_price)}</span>
+            <span class="sub">
+              {valuation.horizon}-yr avg on price &middot; TTM {formatPct(snap.trailing_adj_fcf_yield)}
+            </span>
           </div>
         </div>
       </section>
@@ -274,109 +300,188 @@
         <div class="card controls">
           <div class="card-head">
             <h3>Valuation Drivers</h3>
-            <div class="inline-params">
-              <label>
-                <span>Horizon</span>
-                <input
-                  type="number"
-                  min="1"
-                  max="15"
-                  aria-label="Forecast horizon in years"
-                  value={draft.assumptions.years.length}
-                  onchange={(e) => handleHorizonInput(e.currentTarget as HTMLInputElement, draft.assumptions.years.length)}
-                />
-                <em>yr</em>
-              </label>
-              <label>
-                <span>Discount</span>
-                <input
-                  type="number"
-                  step="0.5"
-                  min="-99"
-                  max="100"
-                  aria-label="Annual discount rate percentage"
-                  value={Number((draft.assumptions.discount_rate * 100).toFixed(1))}
-                  onchange={(e) =>
-                    handleDiscountInput(e.currentTarget as HTMLInputElement, draft.assumptions.discount_rate * 100)}
-                />
-                <em>%</em>
-              </label>
+            <div class="segmented" role="group" aria-label="Parameter input mode">
+              <button
+                class={inputMode === 'uniform' ? 'seg-active' : ''}
+                onclick={() => (inputMode = 'uniform')}
+              >
+                Uniform
+              </button>
+              <button
+                class={inputMode === 'by-year' ? 'seg-active' : ''}
+                onclick={() => (inputMode = 'by-year')}
+              >
+                By Year
+              </button>
             </div>
           </div>
 
-          <div class="slider-group">
-            <div class="slider-head">
-              <span>
-                Sales Growth
-                {#if !growthIsUniform}
-                  <em class="custom-tag" title="Custom per-year curve; dragging sets all years uniform">custom</em>
-                {/if}
-              </span>
-              <strong>{growthPct.toFixed(1)}%</strong>
+          <div class="inline-params">
+            <label>
+              <span>Horizon</span>
+              <input
+                type="number"
+                min="1"
+                max="15"
+                aria-label="Forecast horizon in years"
+                value={draft.assumptions.years.length}
+                onchange={(e) => handleHorizonInput(e.currentTarget as HTMLInputElement, draft.assumptions.years.length)}
+              />
+              <em>yr ({snap.base_year + 1}&ndash;{exitYear})</em>
+            </label>
+            <label>
+              <span>Discount</span>
+              <input
+                type="number"
+                step="0.5"
+                min="-99"
+                max="100"
+                aria-label="Annual discount rate percentage"
+                value={Number((draft.assumptions.discount_rate * 100).toFixed(1))}
+                onchange={(e) =>
+                  handleDiscountInput(e.currentTarget as HTMLInputElement, draft.assumptions.discount_rate * 100)}
+              />
+              <em>%</em>
+            </label>
+          </div>
+
+          {#if inputMode === 'uniform'}
+            <div class="slider-group">
+              <div class="slider-head">
+                <span>
+                  Sales Growth
+                  {#if !growthIsUniform}
+                    <em class="custom-tag" title="Custom per-year curve; dragging sets all years uniform">custom</em>
+                  {/if}
+                </span>
+                <strong>{growthPct.toFixed(1)}%</strong>
+              </div>
+              <input
+                type="range"
+                aria-label="Annual sales growth percentage"
+                min={store.sliderBounds.growthMin}
+                max={store.sliderBounds.growthMax}
+                step="0.5"
+                value={growthPct}
+                oninput={(e) => store.setAllYears('sales_growth', Number((e.currentTarget as HTMLInputElement).value))}
+              />
+              <div class="hint">
+                Historical CAGR: {formatPct(snap.historical_sales_cagr)} &middot; Market-implied: {formatPct(valuation.market_implied_sales_cagr)}
+              </div>
             </div>
-            <input
-              type="range"
-              aria-label="Annual sales growth percentage"
-              min={store.sliderBounds.growthMin}
-              max={store.sliderBounds.growthMax}
-              step="0.5"
-              value={growthPct}
-              oninput={(e) => store.setAllYears('sales_growth', Number((e.currentTarget as HTMLInputElement).value))}
-            />
+
+            <div class="slider-group">
+              <div class="slider-head">
+                <span>
+                  Net Profit Margin <em class="role-tag">exit earnings</em>
+                  {#if !isUniformField(draft.assumptions, (y) => y.net_profit_margin)}
+                    <em class="custom-tag" title="Custom per-year curve; dragging sets all years uniform">custom</em>
+                  {/if}
+                </span>
+                <strong>{npmPct.toFixed(1)}%</strong>
+              </div>
+              <input
+                type="range"
+                aria-label="Net profit margin percentage"
+                min={store.sliderBounds.npmMin}
+                max={store.sliderBounds.npmMax}
+                step="0.5"
+                value={npmPct}
+                oninput={(e) => store.setAllYears('net_profit_margin', Number((e.currentTarget as HTMLInputElement).value))}
+              />
+              <div class="hint">Latest {snap.baseline_period} NPM: {formatPct(snap.latest_npm)}</div>
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head">
+                <span>
+                  SBC-Adjusted FCF Margin <em class="role-tag">ex-SBC cash flow</em>
+                  {#if !isUniformField(draft.assumptions, (y) => y.fcf_margin)}
+                    <em class="custom-tag" title="Custom per-year curve; dragging sets all years uniform">custom</em>
+                  {/if}
+                </span>
+                <strong>{fcfPct.toFixed(1)}%</strong>
+              </div>
+              <input
+                type="range"
+                aria-label="SBC-adjusted free cash flow margin percentage"
+                min={store.sliderBounds.fcfMin}
+                max={store.sliderBounds.fcfMax}
+                step="0.5"
+                value={fcfPct}
+                oninput={(e) => store.setAllYears('fcf_margin', Number((e.currentTarget as HTMLInputElement).value))}
+              />
+              <div class="hint">
+                TTM Adj. FCF%: {formatPct(snap.latest_adj_fcf_margin ?? snap.latest_fcf_margin)} (raw {formatPct(snap.latest_fcf_margin)}) &middot; 3Y median: {formatPct(snap.median_fcf_margin)}
+              </div>
+            </div>
+          {:else}
+            <div class="table-wrap by-year-wrap">
+              <table class="num-table">
+                <thead>
+                  <tr>
+                    <th>Year</th>
+                    <th>Sales Growth %</th>
+                    <th>NPM %</th>
+                    <th>Adj. FCF %</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each draft.assumptions.years as yr, i (`${snap.ticker}-cfg-${i}`)}
+                    {@const calYear = snap.base_year + i + 1}
+                    <tr>
+                      <td class="yr-label">{calYear}</td>
+                      <td>
+                        <input
+                          class="cell-input"
+                          type="number"
+                          step="0.5"
+                          aria-label={`${calYear} sales growth percent`}
+                          value={Number((yr.sales_growth * 100).toFixed(1))}
+                          onchange={(e) =>
+                            handleYearCell(e.currentTarget as HTMLInputElement, i, 'sales_growth', yr.sales_growth * 100)}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          class="cell-input"
+                          type="number"
+                          step="0.5"
+                          aria-label={`${calYear} net profit margin percent`}
+                          value={Number((yr.net_profit_margin * 100).toFixed(1))}
+                          onchange={(e) =>
+                            handleYearCell(
+                              e.currentTarget as HTMLInputElement,
+                              i,
+                              'net_profit_margin',
+                              yr.net_profit_margin * 100
+                            )}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          class="cell-input"
+                          type="number"
+                          step="0.5"
+                          aria-label={`${calYear} SBC-adjusted FCF margin percent`}
+                          value={Number((yr.fcf_margin * 100).toFixed(1))}
+                          onchange={(e) =>
+                            handleYearCell(e.currentTarget as HTMLInputElement, i, 'fcf_margin', yr.fcf_margin * 100)}
+                        />
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
             <div class="hint">
-              Historical CAGR: {formatPct(snap.historical_sales_cagr)} &middot; Market-implied: {formatPct(valuation.market_implied_sales_cagr)}
+              TTM baseline: NPM {formatPct(snap.latest_npm)} &middot; Adj. FCF% {formatPct(snap.latest_adj_fcf_margin ?? snap.latest_fcf_margin)} &middot; Market-implied CAGR {formatPct(valuation.market_implied_sales_cagr)}
             </div>
-          </div>
+          {/if}
 
           <div class="slider-group">
             <div class="slider-head">
-              <span>
-                Net Profit Margin <em class="role-tag">drives exit earnings</em>
-                {#if !isUniformField(draft.assumptions, (y) => y.net_profit_margin)}
-                  <em class="custom-tag" title="Custom per-year curve; dragging sets all years uniform">custom</em>
-                {/if}
-              </span>
-              <strong>{npmPct.toFixed(1)}%</strong>
-            </div>
-            <input
-              type="range"
-              aria-label="Net profit margin percentage"
-              min={store.sliderBounds.npmMin}
-              max={store.sliderBounds.npmMax}
-              step="0.5"
-              value={npmPct}
-              oninput={(e) => store.setAllYears('net_profit_margin', Number((e.currentTarget as HTMLInputElement).value))}
-            />
-            <div class="hint">Latest {snap.baseline_period} NPM: {formatPct(snap.latest_npm)}</div>
-          </div>
-
-          <div class="slider-group">
-            <div class="slider-head">
-              <span>
-                FCF Margin <em class="role-tag">drives cash flows</em>
-                {#if !isUniformField(draft.assumptions, (y) => y.fcf_margin)}
-                  <em class="custom-tag" title="Custom per-year curve; dragging sets all years uniform">custom</em>
-                {/if}
-              </span>
-              <strong>{fcfPct.toFixed(1)}%</strong>
-            </div>
-            <input
-              type="range"
-              aria-label="Free cash flow margin percentage"
-              min={store.sliderBounds.fcfMin}
-              max={store.sliderBounds.fcfMax}
-              step="0.5"
-              value={fcfPct}
-              oninput={(e) => store.setAllYears('fcf_margin', Number((e.currentTarget as HTMLInputElement).value))}
-            />
-            <div class="hint">
-              Latest {snap.baseline_period} FCF Margin: {formatPct(snap.latest_fcf_margin)} &middot; 3Y median: {formatPct(snap.median_fcf_margin)}
-            </div>
-          </div>
-
-          <div class="slider-group">
-            <div class="slider-head">
-              <span>Year-{draft.assumptions.years.length} Exit P/E Multiple</span>
+              <span>{exitYear} Exit P/E Multiple</span>
               <strong>{formatMultiple(draft.assumptions.exit_multiple)}</strong>
             </div>
             <input
@@ -388,7 +493,9 @@
               value={draft.assumptions.exit_multiple}
               oninput={(e) => store.setExitMultiple(Number((e.currentTarget as HTMLInputElement).value))}
             />
-            <div class="hint">Trailing P/E: {formatMultiple(snap.current_pe)}</div>
+            <div class="hint">
+              Trailing P/E: {formatMultiple(snap.current_pe)} &middot; {exitYear} Terminal Value: {formatMoneyM(valuation.terminal_value, cur)}
+            </div>
           </div>
         </div>
 
@@ -414,7 +521,7 @@
               <h3>{cadence === 'quarterly' ? 'Quarterly' : 'Annual'} Projections ({sym}M)</h3>
               <span class="sub">
                 {#if cadence === 'annual'}
-                  Edit any Growth, NPM, or FCF% cell inline to customize individual years
+                  SBC-adjusted cash flows &middot; edit percentages directly here or in By Year mode
                 {:else}
                   Smooth intra-year breakdown summing identically to annual projections
                 {/if}
@@ -431,24 +538,25 @@
                     <th>Sales</th>
                     <th>Growth %</th>
                     <th>NPM %</th>
-                    <th>FCF %</th>
+                    <th>Adj. FCF %</th>
                     <th>Net Inc</th>
-                    <th>FCF</th>
+                    <th>Adj. FCF</th>
                     <th>PV(FCF)</th>
                   </tr>
                 </thead>
                 <tbody>
                   {#each draft.assumptions.years as yr, i (`${snap.ticker}-y-${i}`)}
                     {@const p = valuation.projections[i]}
+                    {@const calYear = snap.base_year + i + 1}
                     <tr>
-                      <td>Y+{i + 1}</td>
+                      <td>{calYear}</td>
                       <td>{p ? formatTableNum(p.sales) : '...'}</td>
                       <td>
                         <input
                           class="cell-input"
                           type="number"
                           step="0.5"
-                          aria-label={`Year ${i + 1} sales growth percent`}
+                          aria-label={`${calYear} sales growth percent`}
                           value={Number((yr.sales_growth * 100).toFixed(1))}
                           onchange={(e) =>
                             handleYearCell(e.currentTarget as HTMLInputElement, i, 'sales_growth', yr.sales_growth * 100)}
@@ -459,7 +567,7 @@
                           class="cell-input"
                           type="number"
                           step="0.5"
-                          aria-label={`Year ${i + 1} net profit margin percent`}
+                          aria-label={`${calYear} net profit margin percent`}
                           value={Number((yr.net_profit_margin * 100).toFixed(1))}
                           onchange={(e) =>
                             handleYearCell(
@@ -475,7 +583,7 @@
                           class="cell-input"
                           type="number"
                           step="0.5"
-                          aria-label={`Year ${i + 1} FCF margin percent`}
+                          aria-label={`${calYear} SBC-adjusted FCF margin percent`}
                           value={Number((yr.fcf_margin * 100).toFixed(1))}
                           onchange={(e) =>
                             handleYearCell(e.currentTarget as HTMLInputElement, i, 'fcf_margin', yr.fcf_margin * 100)}
@@ -501,14 +609,14 @@
                     <th>Quarter</th>
                     <th>Sales</th>
                     <th>Net Inc</th>
-                    <th>FCF</th>
+                    <th>Adj. FCF</th>
                     <th>PV(FCF)</th>
                   </tr>
                 </thead>
                 <tbody>
                   {#each valuation.quarterly_projections as q (`${snap.ticker}-q-${q.index}`)}
                     <tr>
-                      <td>{q.label}</td>
+                      <td>{snap.base_year + q.year} Q{q.quarter}</td>
                       <td>{formatTableNum(q.sales)}</td>
                       <td class={q.net_income < 0 ? 'neg-cell' : ''}>{formatTableNum(q.net_income)}</td>
                       <td class={q.fcf < 0 ? 'neg-cell' : ''}>{formatTableNum(q.fcf)}</td>
@@ -548,7 +656,7 @@
               />
               <DriverCard
                 title="Exit Multiple"
-                metric={`Year-${draft.assumptions.years.length} ${formatMultiple(draft.assumptions.exit_multiple)}`}
+                metric={`${exitYear} ${formatMultiple(draft.assumptions.exit_multiple)}`}
                 notes={draft.exit_multiple_notes}
                 onchange={(n) => store.setDriverNotes('exit_multiple_notes', n)}
               />
@@ -565,6 +673,8 @@
             </h3>
             {#if cadence === 'quarterly' && histCadence === 'annual'}
               <span class="sub">Quarterly 10-Q history unavailable; showing annual 10-K</span>
+            {:else}
+              <span class="sub">Adj. FCF = Operating CF &minus; CapEx &minus; SBC</span>
             {/if}
           </div>
           <span class="sub">CIK {snap.cik}</span>
@@ -577,12 +687,14 @@
                   <th>Quarter</th>
                   <th>Period End</th>
                   <th>Sales</th>
-                  <th>Net Income</th>
+                  <th>Net Inc</th>
                   <th>NPM</th>
-                  <th>Operating CF</th>
+                  <th>OCF</th>
                   <th>CapEx</th>
+                  <th>SBC</th>
                   <th>FCF</th>
-                  <th>FCF Margin</th>
+                  <th>Adj. FCF</th>
+                  <th>Adj. FCF %</th>
                 </tr>
               </thead>
               <tbody>
@@ -595,8 +707,10 @@
                     <td class={q.net_profit_margin < 0 ? 'neg-cell' : ''}>{formatPct(q.net_profit_margin)}</td>
                     <td>{formatTableNum(q.operating_cash_flow_m)}</td>
                     <td>{formatTableNum(q.capex_m)}</td>
+                    <td>{formatTableNum(q.sbc_m)}</td>
                     <td class={(q.fcf_m ?? 0) < 0 ? 'neg-cell' : ''}>{formatTableNum(q.fcf_m)}</td>
-                    <td class={(q.fcf_margin ?? 0) < 0 ? 'neg-cell' : ''}>{formatPct(q.fcf_margin)}</td>
+                    <td class={(q.adj_fcf_m ?? 0) < 0 ? 'neg-cell' : ''}>{formatTableNum(q.adj_fcf_m)}</td>
+                    <td class={(q.adj_fcf_margin ?? 0) < 0 ? 'neg-cell' : ''}>{formatPct(q.adj_fcf_margin)}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -608,12 +722,14 @@
                   <th>FY</th>
                   <th>Period End</th>
                   <th>Sales</th>
-                  <th>Net Income</th>
+                  <th>Net Inc</th>
                   <th>NPM</th>
-                  <th>Operating CF</th>
+                  <th>OCF</th>
                   <th>CapEx</th>
+                  <th>SBC</th>
                   <th>FCF</th>
-                  <th>FCF Margin</th>
+                  <th>Adj. FCF</th>
+                  <th>Adj. FCF %</th>
                 </tr>
               </thead>
               <tbody>
@@ -626,8 +742,10 @@
                     <td class={yr.net_profit_margin < 0 ? 'neg-cell' : ''}>{formatPct(yr.net_profit_margin)}</td>
                     <td>{formatTableNum(yr.operating_cash_flow_m)}</td>
                     <td>{formatTableNum(yr.capex_m)}</td>
+                    <td>{formatTableNum(yr.sbc_m)}</td>
                     <td class={(yr.fcf_m ?? 0) < 0 ? 'neg-cell' : ''}>{formatTableNum(yr.fcf_m)}</td>
-                    <td class={(yr.fcf_margin ?? 0) < 0 ? 'neg-cell' : ''}>{formatPct(yr.fcf_margin)}</td>
+                    <td class={(yr.adj_fcf_m ?? 0) < 0 ? 'neg-cell' : ''}>{formatTableNum(yr.adj_fcf_m)}</td>
+                    <td class={(yr.adj_fcf_margin ?? 0) < 0 ? 'neg-cell' : ''}>{formatPct(yr.adj_fcf_margin)}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -641,7 +759,7 @@
       <h2>Fetch a US Stock to Start</h2>
       <p>
         Enter a ticker above (such as <code>INTC</code>, <code>AAPL</code>, or <code>MSFT</code>) to pull quarterly
-        SEC EDGAR filings, live pricing, debt, and Enterprise Value. Every adjustment auto-saves.
+        SEC EDGAR filings, SBC-adjusted FCF, live pricing, debt, and Enterprise Value. Every adjustment auto-saves.
       </p>
     </main>
   {/if}

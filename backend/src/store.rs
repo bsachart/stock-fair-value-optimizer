@@ -15,7 +15,7 @@ use ts_rs::TS;
 use crate::dcf::{Assumptions, DEFAULT_DISCOUNT_RATE};
 use crate::edgar::{CompanySnapshot, normalize_ticker};
 
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -303,15 +303,20 @@ mod tests {
             currency: "USD".into(),
             fetched_at: "2026-12-05T12:00:00Z".into(),
             baseline_period: "TTM".into(),
+            base_year: 2025,
             current_price: 420.0,
             diluted_shares_m: 7_450.0,
             market_cap_m: 420.0 * 7_450.0,
             current_sales_m: 245_000.0,
             latest_net_income_m: 88_000.0,
             latest_npm: 88_000.0 / 245_000.0,
+            latest_sbc_m: Some(10_000.0),
             latest_fcf_m: Some(74_000.0),
+            latest_adj_fcf_m: Some(64_000.0),
             latest_fcf_margin: Some(74_000.0 / 245_000.0),
-            median_fcf_margin: 0.30,
+            latest_adj_fcf_margin: Some(64_000.0 / 245_000.0),
+            trailing_adj_fcf_yield: Some(64_000.0 / (420.0 * 7_450.0)),
+            median_fcf_margin: 0.26,
             historical_sales_cagr: Some(0.14),
             current_pe: Some(35.5),
             cash_m: Some(75_000.0),
@@ -319,6 +324,7 @@ mod tests {
             net_cash_m: Some(28_000.0),
             enterprise_value_m: Some(420.0 * 7_450.0 - 28_000.0),
             balance_sheet_date: Some("2025-06-30".into()),
+            latest_filing: None,
             latest_10k: None,
             annual_history: vec![],
             quarterly_history: vec![],

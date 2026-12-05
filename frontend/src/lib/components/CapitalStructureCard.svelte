@@ -39,9 +39,10 @@
       ? currentEv / snapshot.current_sales_m
       : null
   );
+  const trailingFcf = $derived(snapshot.latest_adj_fcf_m ?? snapshot.latest_fcf_m);
   const evFcf = $derived(
-    currentEv !== null && currentEv > 0 && snapshot.latest_fcf_m !== null && snapshot.latest_fcf_m > 0
-      ? currentEv / snapshot.latest_fcf_m
+    currentEv !== null && currentEv > 0 && trailingFcf !== null && trailingFcf > 0
+      ? currentEv / trailingFcf
       : null
   );
   const debtToMcap = $derived(
@@ -141,7 +142,7 @@
       <strong>{formatMultiple(evSales)}</strong>
     </div>
     <div class="ratio">
-      <span>EV / FCF</span>
+      <span>EV / Adj. FCF</span>
       <strong>{formatMultiple(evFcf)}</strong>
     </div>
     <div class="ratio">

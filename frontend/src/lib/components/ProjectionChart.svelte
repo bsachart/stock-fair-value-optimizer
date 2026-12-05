@@ -34,25 +34,28 @@
           ...histQuarters.map((q) => ({
             label: q.label.replace('FY', ''),
             sales: q.sales_m,
-            fcf: q.fcf_m,
+            fcf: q.adj_fcf_m ?? q.fcf_m,
             projected: false,
           })),
-          ...projQuarters.map((p) => ({
-            label: `Y${p.year}Q${p.quarter}`,
-            sales: p.sales,
-            fcf: p.fcf,
-            projected: true,
-          })),
+          ...projQuarters.map((p) => {
+            const yr = snapshot.base_year + p.year;
+            return {
+              label: `${String(yr).slice(-2)} Q${p.quarter}`,
+              sales: p.sales,
+              fcf: p.fcf,
+              projected: true,
+            };
+          }),
         ]
       : [
           ...snapshot.annual_history.map((h) => ({
-            label: `FY${String(h.fiscal_year).slice(-2)}`,
+            label: String(h.fiscal_year),
             sales: h.sales_m,
-            fcf: h.fcf_m,
+            fcf: h.adj_fcf_m ?? h.fcf_m,
             projected: false,
           })),
           ...valuation.projections.map((p) => ({
-            label: `Y+${p.year}`,
+            label: String(snapshot.base_year + p.year),
             sales: p.sales,
             fcf: p.fcf,
             projected: true,
@@ -93,7 +96,7 @@
 <div class="card">
   <div class="card-head">
     <div>
-      <h3>{useQuarterly ? 'Quarterly' : 'Annual'} Sales &amp; Free Cash Flow</h3>
+      <h3>{useQuarterly ? 'Quarterly' : 'Annual'} Sales &amp; SBC-Adjusted FCF</h3>
       {#if useQuarterly && (snapshot.quarterly_history.length > 8 || valuation.quarterly_projections.length > 12)}
         <span class="sub">
           Showing latest {histQuarters.length}Q history + first {projQuarters.length}Q forecast
@@ -101,16 +104,16 @@
       {/if}
     </div>
     <div class="legend">
-      <span><i class="dot hist"></i>Historical</span>
-      <span><i class="dot proj"></i>Projected</span>
-      <span><i class="dot fcf"></i>FCF</span>
+      <span><i class="dot hist"></i>Historical Sales</span>
+      <span><i class="dot proj"></i>Projected Sales</span>
+      <span><i class="dot fcf"></i>Adj. FCF</span>
       {#if minNeg < 0}
-        <span><i class="dot neg"></i>Negative FCF</span>
+        <span><i class="dot neg"></i>Negative Adj. FCF</span>
       {/if}
     </div>
   </div>
 
-  <svg viewBox="0 0 640 220" class="chart" role="img" aria-label="Historical and projected sales and free cash flow">
+  <svg viewBox="0 0 640 220" class="chart" role="img" aria-label="Historical and projected sales and SBC-adjusted free cash flow">
     {#each ticks as tick}
       {@const y = scaleY(tick)}
       <line x1={LEFT - 4} y1={y} x2={RIGHT} y2={y} class={tick === 0 ? 'zero-line' : 'grid-line'} />
@@ -150,7 +153,7 @@
             rx="2"
             class={pt.fcf < 0 ? 'bar-neg' : 'bar-fcf'}
           >
-            <title>{pt.label} FCF: {formatMoneyM(pt.fcf, cur)}</title>
+            <title>{pt.label} Adj. FCF: {formatMoneyM(pt.fcf, cur)}</title>
           </rect>
         {/if}
         {#if showLabel(i, points.length)}
@@ -165,7 +168,7 @@
   <div class="pv-split">
     <div class="pv-labels">
       <span>
-        PV of FCF: <strong>{formatMoneyM(pvFcf, cur)}</strong>
+        PV of Adj. FCF: <strong>{formatMoneyM(pvFcf, cur)}</strong>
         {#if canShowSplit}({fcfSharePct.toFixed(0)}%){/if}
       </span>
       <span>

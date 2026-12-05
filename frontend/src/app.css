@@ -458,8 +458,16 @@ input:focus-visible {
 
 .inline-params {
   display: flex;
-  gap: 0.65rem;
+  gap: 1rem;
   align-items: center;
+  flex-wrap: wrap;
+}
+.by-year-wrap {
+  max-height: 290px;
+}
+.yr-label {
+  font-weight: 600;
+  color: var(--text);
 }
 .inline-params label {
   display: inline-flex;

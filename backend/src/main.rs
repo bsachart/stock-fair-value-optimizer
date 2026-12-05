@@ -265,20 +265,32 @@ fn print_snapshot(s: &CompanySnapshot) {
         s.cash_m.map(|v| format!("${v:.0}M")).unwrap_or_else(|| "N/A".into()),
     );
     println!(
-        "Sales ({}): ${:.0}M | NPM: {:.1}% | FCF Margin: {} | P/E: {}",
+        "Sales ({}): ${:.0}M | NPM: {:.1}% | SBC: {} | Adj. FCF Margin: {} | Adj. FCF Yield: {} | P/E: {}",
         s.baseline_period,
         s.current_sales_m,
         s.latest_npm * 100.0,
-        fmt_opt_pct(s.latest_fcf_margin),
+        s.latest_sbc_m.map(|v| format!("${v:.0}M")).unwrap_or_else(|| "N/A".into()),
+        fmt_opt_pct(s.latest_adj_fcf_margin.or(s.latest_fcf_margin)),
+        fmt_opt_pct(s.trailing_adj_fcf_yield),
         s.current_pe.map(|p| format!("{p:.1}x")).unwrap_or_else(|| "N/A".into())
     );
     println!("\nQuarterly History ($M):");
-    println!("{:>8} {:>10} {:>10} {:>8} {:>10} {:>8}", "Quarter", "Sales", "NetInc", "NPM", "FCF", "FCF%");
+    println!(
+        "{:>8} {:>10} {:>10} {:>8} {:>8} {:>10} {:>8}",
+        "Quarter", "Sales", "NetInc", "NPM", "SBC", "AdjFCF", "AdjFCF%"
+    );
     for q in &s.quarterly_history {
-        let fcf = q.fcf_m.map(|v| format!("{v:.0}")).unwrap_or_else(|| "N/A".into());
+        let sbc = q.sbc_m.map(|v| format!("{v:.0}")).unwrap_or_else(|| "N/A".into());
+        let fcf = q.adj_fcf_m.or(q.fcf_m).map(|v| format!("{v:.0}")).unwrap_or_else(|| "N/A".into());
         println!(
-            "{:>8} {:>10.0} {:>10.0} {:>7.1}% {:>10} {:>8}",
-            q.label, q.sales_m, q.net_income_m, q.net_profit_margin * 100.0, fcf, fmt_opt_pct(q.fcf_margin)
+            "{:>8} {:>10.0} {:>10.0} {:>7.1}% {:>8} {:>10} {:>8}",
+            q.label,
+            q.sales_m,
+            q.net_income_m,
+            q.net_profit_margin * 100.0,
+            sbc,
+            fcf,
+            fmt_opt_pct(q.adj_fcf_margin.or(q.fcf_margin))
         );
     }
 }

@@ -18,4 +18,8 @@ implied_irr: number | null,
 /**
  * Unique constant annual sales growth over `N` years that sets fair value equal to `current_price`.
  */
-market_implied_sales_cagr: number | null, };
+market_implied_sales_cagr: number | null, 
+/**
+ * Average annual projected FCF over `N` years divided by current market cap (shareholder FCF yield on today's price).
+ */
+avg_fcf_yield_on_price: number, };

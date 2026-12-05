@@ -128,6 +128,8 @@ pub struct Valuation {
     pub implied_irr: Option<f64>,
     /// Unique constant annual sales growth over `N` years that sets fair value equal to `current_price`.
     pub market_implied_sales_cagr: Option<f64>,
+    /// Average annual projected FCF over `N` years divided by current market cap (shareholder FCF yield on today's price).
+    pub avg_fcf_yield_on_price: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -197,6 +199,8 @@ pub fn evaluate(
 
     let market_cap = check_finite("market_cap", company.current_price * company.diluted_shares)?;
     let fcfs: Vec<f64> = projections.iter().map(|p| p.fcf).collect();
+    let avg_annual_fcf = fcfs.iter().sum::<f64>() / projections.len() as f64;
+    let avg_fcf_yield_on_price = check_finite("avg_fcf_yield_on_price", avg_annual_fcf / market_cap)?;
     let implied_irr = solve_implied_irr(&fcfs, terminal_value, market_cap);
     let market_implied_sales_cagr =
         solve_market_implied_sales_cagr(company.current_sales, market_cap, assumptions);
@@ -217,6 +221,7 @@ pub fn evaluate(
         margin_of_safety_pct,
         implied_irr,
         market_implied_sales_cagr,
+        avg_fcf_yield_on_price,
     })
 }
 

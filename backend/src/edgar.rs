@@ -34,6 +34,10 @@ const CAPEX_TAGS: &[&str] = &[
     "PaymentsToAcquireProductiveAssets",
     "PaymentsToAcquirePropertyPlantAndEquipmentAndIntangibleAssets",
 ];
+const SBC_TAGS: &[&str] = &[
+    "ShareBasedCompensation",
+    "AllocatedShareBasedCompensationExpense",
+];
 const DILUTED_SHARES_TAGS: &[&str] = &[
     "WeightedAverageNumberOfDilutedSharesOutstanding",
     "WeightedAverageNumberOfSharesOutstandingBasic",
@@ -42,8 +46,20 @@ const INSTANT_SHARES_TAGS: &[(&str, &str)] = &[
     ("dei", "EntityCommonStockSharesOutstanding"),
     ("us-gaap", "CommonStockSharesOutstanding"),
 ];
-// Prefer combined cash + short-term marketable securities for accurate Enterprise Value.
-const CASH_TAGS: &[(&str, &str)] = &[
+const COMBINED_CASH_TAGS: &[(&str, &str)] = &[
+    ("us-gaap", "CashCashEquivalentsAndShortTermInvestments"),
+];
+const CASH_ONLY_TAGS: &[(&str, &str)] = &[
+    ("us-gaap", "CashAndCashEquivalentsAtCarryingValue"),
+    ("us-gaap", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"),
+];
+const SHORT_TERM_INVESTMENT_TAGS: &[(&str, &str)] = &[
+    ("us-gaap", "MarketableSecuritiesCurrent"),
+    ("us-gaap", "ShortTermInvestments"),
+    ("us-gaap", "AvailableForSaleSecuritiesDebtSecuritiesCurrent"),
+    ("us-gaap", "OtherShortTermInvestments"),
+];
+const ALL_CASH_ANCHOR_TAGS: &[(&str, &str)] = &[
     ("us-gaap", "CashCashEquivalentsAndShortTermInvestments"),
     ("us-gaap", "CashAndCashEquivalentsAtCarryingValue"),
     ("us-gaap", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"),
@@ -70,8 +86,12 @@ pub struct AnnualFinancials {
     pub net_profit_margin: f64,
     pub operating_cash_flow_m: Option<f64>,
     pub capex_m: Option<f64>,
+    pub sbc_m: Option<f64>,
     pub fcf_m: Option<f64>,
+    /// SBC-adjusted Free Cash Flow (`OCF - CapEx - SBC`).
+    pub adj_fcf_m: Option<f64>,
     pub fcf_margin: Option<f64>,
+    pub adj_fcf_margin: Option<f64>,
     pub diluted_shares_m: Option<f64>,
 }
 
@@ -88,13 +108,18 @@ pub struct QuarterlyFinancials {
     pub net_profit_margin: f64,
     pub operating_cash_flow_m: Option<f64>,
     pub capex_m: Option<f64>,
+    pub sbc_m: Option<f64>,
     pub fcf_m: Option<f64>,
+    /// SBC-adjusted Free Cash Flow (`OCF - CapEx - SBC`).
+    pub adj_fcf_m: Option<f64>,
     pub fcf_margin: Option<f64>,
+    pub adj_fcf_margin: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct FilingMeta {
+    pub form: String,
     pub filing_date: String,
     pub url: String,
 }
@@ -109,14 +134,21 @@ pub struct CompanySnapshot {
     pub fetched_at: String,
     /// `"TTM"` when derived from the latest 4 contiguous quarters, else `"FY"`.
     pub baseline_period: String,
+    /// Calendar year of the latest reported period (forecast year 1 is `base_year + 1`).
+    pub base_year: i32,
     pub current_price: f64,
     pub diluted_shares_m: f64,
     pub market_cap_m: f64,
     pub current_sales_m: f64,
     pub latest_net_income_m: f64,
     pub latest_npm: f64,
+    pub latest_sbc_m: Option<f64>,
     pub latest_fcf_m: Option<f64>,
+    pub latest_adj_fcf_m: Option<f64>,
     pub latest_fcf_margin: Option<f64>,
+    pub latest_adj_fcf_margin: Option<f64>,
+    /// Trailing SBC-adjusted FCF divided by current market cap.
+    pub trailing_adj_fcf_yield: Option<f64>,
     pub median_fcf_margin: f64,
     pub historical_sales_cagr: Option<f64>,
     pub current_pe: Option<f64>,
@@ -125,6 +157,7 @@ pub struct CompanySnapshot {
     pub net_cash_m: Option<f64>,
     pub enterprise_value_m: Option<f64>,
     pub balance_sheet_date: Option<String>,
+    pub latest_filing: Option<FilingMeta>,
     pub latest_10k: Option<FilingMeta>,
     pub annual_history: Vec<AnnualFinancials>,
     pub quarterly_history: Vec<QuarterlyFinancials>,
@@ -211,13 +244,20 @@ pub async fn fetch_snapshot(ticker: &str, user_agent: &str) -> Result<CompanySna
         fetch_yahoo_quote(&yahoo, &ticker),
     );
 
-    let latest_10k = sub_res.ok().and_then(|s| extract_latest_10k(&s, cik_num));
+    let (latest_filing, latest_10k) = match sub_res.ok() {
+        Some(sub) => (
+            extract_latest_filing(&sub, cik_num, &["10-Q", "10-K"]),
+            extract_latest_filing(&sub, cik_num, &["10-K"]),
+        ),
+        None => (None, None),
+    };
     parse_company_facts(
         &ticker,
         &sec_title,
         &cik_padded,
         &facts?,
         &quote?,
+        latest_filing.as_ref(),
         latest_10k.as_ref(),
         Utc::now().to_rfc3339(),
     )
@@ -315,14 +355,22 @@ async fn fetch_yahoo_quote(client: &Client, ticker: &str) -> Result<MarketQuote,
     })
 }
 
-fn extract_latest_10k(submissions: &Value, cik_num: u64) -> Option<FilingMeta> {
+fn extract_latest_filing(
+    submissions: &Value,
+    cik_num: u64,
+    allowed_forms: &[&str],
+) -> Option<FilingMeta> {
     let recent = submissions.pointer("/filings/recent")?;
     let forms = recent.get("form")?.as_array()?;
-    let idx = forms.iter().position(|f| f.as_str() == Some("10-K"))?;
+    let idx = forms
+        .iter()
+        .position(|f| f.as_str().is_some_and(|s| allowed_forms.contains(&s)))?;
+    let form = forms.get(idx)?.as_str()?.to_string();
     let filing_date = recent.get("filingDate")?.get(idx)?.as_str()?.to_string();
     let accession = recent.get("accessionNumber")?.get(idx)?.as_str()?.replace('-', "");
     let doc = recent.get("primaryDocument")?.get(idx)?.as_str()?;
     Some(FilingMeta {
+        form,
         filing_date,
         url: format!("https://www.sec.gov/Archives/edgar/data/{cik_num}/{accession}/{doc}"),
     })
@@ -330,12 +378,14 @@ fn extract_latest_10k(submissions: &Value, cik_num: u64) -> Option<FilingMeta> {
 
 /// Pure XBRL parser extracting annual 10-K history, standalone quarterly history
 /// (Q1-Q4 via direct 3M facts and same-tag YTD differencing), TTM baseline, and EV.
+#[allow(clippy::too_many_arguments)]
 pub fn parse_company_facts(
     ticker: &str,
     sec_title: &str,
     cik_padded: &str,
     facts: &Value,
     quote: &MarketQuote,
+    latest_filing: Option<&FilingMeta>,
     latest_10k: Option<&FilingMeta>,
     fetched_at: String,
 ) -> Result<CompanySnapshot, EdgarError> {
@@ -351,16 +401,32 @@ pub fn parse_company_facts(
     let ocf_facts = collect_duration_facts(facts, OCF_TAGS, "USD", false);
     // Normalize CapEx outflows to positive magnitudes before YTD differencing.
     let capex_facts = collect_duration_facts(facts, CAPEX_TAGS, "USD", true);
+    let sbc_facts = collect_duration_facts(facts, SBC_TAGS, "USD", false);
     let shares_facts = collect_duration_facts(facts, DILUTED_SHARES_TAGS, "shares", false);
 
-    let annual_history =
-        build_annual_history(&rev_facts, &ni_facts, &ocf_facts, &capex_facts, &shares_facts);
-    let quarterly_history = build_quarterly_history(&rev_facts, &ni_facts, &ocf_facts, &capex_facts);
+    let annual_history = build_annual_history(
+        &rev_facts,
+        &ni_facts,
+        &ocf_facts,
+        &capex_facts,
+        &sbc_facts,
+        &shares_facts,
+    );
+    let quarterly_history =
+        build_quarterly_history(&rev_facts, &ni_facts, &ocf_facts, &capex_facts, &sbc_facts);
 
-    let (baseline_period, current_sales_m, latest_net_income_m, latest_fcf_m) =
+    let (baseline_period, base_year, current_sales_m, latest_net_income_m, latest_sbc_m, latest_fcf_m, latest_adj_fcf_m) =
         match (compute_ttm(&quarterly_history), annual_history.last()) {
             (Some(ttm), _) => ttm,
-            (None, Some(fy)) => ("FY".to_string(), fy.sales_m, fy.net_income_m, fy.fcf_m),
+            (None, Some(fy)) => (
+                "FY".to_string(),
+                fy.fiscal_year,
+                fy.sales_m,
+                fy.net_income_m,
+                fy.sbc_m,
+                fy.fcf_m,
+                fy.adj_fcf_m,
+            ),
             (None, None) => {
                 return Err(EdgarError::MissingData {
                     ticker: ticker.into(),
@@ -384,10 +450,18 @@ pub fn parse_company_facts(
 
     let latest_npm = latest_net_income_m / current_sales_m;
     let latest_fcf_margin = latest_fcf_m.map(|f| f / current_sales_m);
-    let median_fcf_margin =
-        compute_median_fcf_margin(&annual_history, latest_fcf_margin, latest_npm);
+    let latest_adj_fcf_margin = latest_adj_fcf_m.map(|f| f / current_sales_m);
+    let median_fcf_margin = compute_median_fcf_margin(
+        &annual_history,
+        latest_adj_fcf_margin.or(latest_fcf_margin),
+        latest_npm,
+    );
 
     let market_cap_m = quote.price * diluted_shares_m;
+    let trailing_adj_fcf_yield = latest_adj_fcf_m
+        .or(latest_fcf_m)
+        .filter(|_| market_cap_m > 0.0)
+        .map(|f| f / market_cap_m);
     let (cash_m, total_debt_m, net_cash_m, enterprise_value_m, balance_sheet_date) =
         extract_balance_sheet(facts, market_cap_m);
 
@@ -398,14 +472,19 @@ pub fn parse_company_facts(
         currency: quote.currency.clone(),
         fetched_at,
         baseline_period,
+        base_year,
         current_price: quote.price,
         diluted_shares_m,
         market_cap_m,
         current_sales_m,
         latest_net_income_m,
         latest_npm,
+        latest_sbc_m,
         latest_fcf_m,
+        latest_adj_fcf_m,
         latest_fcf_margin,
+        latest_adj_fcf_margin,
+        trailing_adj_fcf_yield,
         median_fcf_margin,
         historical_sales_cagr: sales_cagr(&annual_history),
         current_pe: (latest_net_income_m > 0.0).then(|| market_cap_m / latest_net_income_m),
@@ -414,6 +493,7 @@ pub fn parse_company_facts(
         net_cash_m,
         enterprise_value_m,
         balance_sheet_date,
+        latest_filing: latest_filing.cloned(),
         latest_10k: latest_10k.cloned(),
         annual_history,
         quarterly_history,
@@ -538,12 +618,14 @@ fn build_annual_history(
     ni: &[DurationFact],
     ocf: &[DurationFact],
     capex: &[DurationFact],
+    sbc: &[DurationFact],
     shares: &[DurationFact],
 ) -> Vec<AnnualFinancials> {
     let sales_m_map = annual_map(rev);
     let ni_m_map = annual_map(ni);
     let ocf_m_map = annual_map(ocf);
     let capex_m_map = annual_map(capex);
+    let sbc_m_map = annual_map(sbc);
     let shares_m_map = annual_map(shares);
 
     let mut out: Vec<AnnualFinancials> = sales_m_map
@@ -557,7 +639,9 @@ fn build_annual_history(
             let net_income_m = ni_f.val / 1e6;
             let ocf_m = ocf_m_map.get(end_date).map(|f| f.val / 1e6);
             let capex_m = capex_m_map.get(end_date).map(|f| f.val / 1e6);
+            let sbc_m = sbc_m_map.get(end_date).map(|f| f.val / 1e6);
             let fcf_m = ocf_m.zip(capex_m).map(|(o, c)| o - c);
+            let adj_fcf_m = fcf_m.map(|f| f - sbc_m.unwrap_or(0.0));
 
             Some(AnnualFinancials {
                 fiscal_year: fiscal_year_for_period(sales_f.start, sales_f.end),
@@ -567,8 +651,11 @@ fn build_annual_history(
                 net_profit_margin: net_income_m / sales_m,
                 operating_cash_flow_m: ocf_m,
                 capex_m,
+                sbc_m,
                 fcf_m,
+                adj_fcf_m,
                 fcf_margin: fcf_m.map(|f| f / sales_m),
+                adj_fcf_margin: adj_fcf_m.map(|f| f / sales_m),
                 diluted_shares_m: shares_m_map
                     .get(end_date)
                     .filter(|f| f.val > 0.0)
@@ -682,11 +769,13 @@ fn build_quarterly_history(
     ni: &[DurationFact],
     ocf: &[DurationFact],
     capex: &[DurationFact],
+    sbc: &[DurationFact],
 ) -> Vec<QuarterlyFinancials> {
     let q_rev = extract_standalone_quarters(rev);
     let q_ni = extract_standalone_quarters(ni);
     let q_ocf = extract_standalone_quarters(ocf);
     let q_capex = extract_standalone_quarters(capex);
+    let q_sbc = extract_standalone_quarters(sbc);
 
     let mut out: Vec<QuarterlyFinancials> = q_rev
         .iter()
@@ -699,7 +788,9 @@ fn build_quarterly_history(
             let net_income_m = ni_raw / 1e6;
             let ocf_m = q_ocf.get(end_dt).map(|t| t.3 / 1e6);
             let capex_m = q_capex.get(end_dt).map(|t| t.3 / 1e6);
+            let sbc_m = q_sbc.get(end_dt).map(|t| t.3 / 1e6);
             let fcf_m = ocf_m.zip(capex_m).map(|(o, c)| o - c);
+            let adj_fcf_m = fcf_m.map(|f| f - sbc_m.unwrap_or(0.0));
 
             Some(QuarterlyFinancials {
                 label: format!("FY{:02} Q{}", fy_year.rem_euclid(100), q_num),
@@ -712,8 +803,11 @@ fn build_quarterly_history(
                 net_profit_margin: net_income_m / sales_m,
                 operating_cash_flow_m: ocf_m,
                 capex_m,
+                sbc_m,
                 fcf_m,
+                adj_fcf_m,
                 fcf_margin: fcf_m.map(|f| f / sales_m),
+                adj_fcf_margin: adj_fcf_m.map(|f| f / sales_m),
             })
         })
         .collect();
@@ -725,7 +819,10 @@ fn build_quarterly_history(
 }
 
 /// Sum the latest 4 strictly contiguous standalone quarters into a TTM baseline.
-fn compute_ttm(quarters: &[QuarterlyFinancials]) -> Option<(String, f64, f64, Option<f64>)> {
+#[allow(clippy::type_complexity)]
+fn compute_ttm(
+    quarters: &[QuarterlyFinancials],
+) -> Option<(String, i32, f64, f64, Option<f64>, Option<f64>, Option<f64>)> {
     if quarters.len() < 4 {
         return None;
     }
@@ -756,12 +853,19 @@ fn compute_ttm(quarters: &[QuarterlyFinancials]) -> Option<(String, f64, f64, Op
         return None;
     }
     let ni: f64 = slice.iter().map(|q| q.net_income_m).sum();
+    let sbc = if slice.iter().all(|q| q.sbc_m.is_some()) {
+        Some(slice.iter().filter_map(|q| q.sbc_m).sum())
+    } else {
+        None
+    };
     let fcf = if slice.iter().all(|q| q.fcf_m.is_some()) {
         Some(slice.iter().filter_map(|q| q.fcf_m).sum())
     } else {
         None
     };
-    Some(("TTM".to_string(), sales, ni, fcf))
+    let adj_fcf = fcf.map(|f| f - sbc.unwrap_or(0.0));
+    let base_year = slice[3].period_end.get(..4)?.parse::<i32>().ok()?;
+    Some(("TTM".to_string(), base_year, sales, ni, sbc, fcf, adj_fcf))
 }
 
 struct InstantPoint {
@@ -858,12 +962,13 @@ fn instant_at_date(
     })
 }
 
-/// Extract cash, total debt, net cash, and Enterprise Value anchored to one consistent balance-sheet date.
+/// Extract cash (+ separate short-term marketable securities when combined tag is absent),
+/// total debt, net cash, and Enterprise Value anchored to one consistent balance-sheet date.
 fn extract_balance_sheet(
     facts: &Value,
     market_cap_m: f64,
 ) -> (Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<String>) {
-    let cash_latest = latest_instant(facts, CASH_TAGS, "USD");
+    let cash_latest = latest_instant(facts, ALL_CASH_ANCHOR_TAGS, "USD");
     let lt_latest = latest_instant(facts, LT_DEBT_TAGS, "USD");
     let anchor_date = match (&cash_latest, &lt_latest) {
         (Some(c), Some(l)) => Some(if c.end >= l.end { c.end.clone() } else { l.end.clone() }),
@@ -875,7 +980,19 @@ fn extract_balance_sheet(
         return (None, None, None, None, None);
     };
 
-    let cash_m = instant_at_date(facts, CASH_TAGS, "USD", &date).map(|p| p.val / 1e6);
+    let cash_raw = if let Some(combined) = instant_at_date(facts, COMBINED_CASH_TAGS, "USD", &date) {
+        Some(combined.val)
+    } else {
+        let cash_only = instant_at_date(facts, CASH_ONLY_TAGS, "USD", &date).map(|p| p.val);
+        let sti = instant_at_date(facts, SHORT_TERM_INVESTMENT_TAGS, "USD", &date).map(|p| p.val);
+        match (cash_only, sti) {
+            (Some(c), Some(s)) => Some(c + s),
+            (Some(c), None) => Some(c),
+            (None, Some(s)) => Some(s),
+            (None, None) => None,
+        }
+    };
+    let cash_m = cash_raw.map(|v| v / 1e6);
     let lt_pt = instant_at_date(facts, LT_DEBT_TAGS, "USD", &date);
     let dc_pt = instant_at_date(facts, DEBT_CURRENT_TAGS, "USD", &date);
     let ltdc_pt = instant_at_date(facts, LT_DEBT_CURRENT_TAGS, "USD", &date);
@@ -918,17 +1035,17 @@ fn extract_balance_sheet(
 
 fn compute_median_fcf_margin(
     history: &[AnnualFinancials],
-    latest_fcf_margin: Option<f64>,
+    latest_adj_fcf_margin: Option<f64>,
     fallback_npm: f64,
 ) -> f64 {
     let mut vals: Vec<f64> = history
         .iter()
         .rev()
         .take(3)
-        .filter_map(|y| y.fcf_margin.filter(|v| v.is_finite()))
+        .filter_map(|y| y.adj_fcf_margin.or(y.fcf_margin).filter(|v| v.is_finite()))
         .collect();
     if vals.is_empty() {
-        return latest_fcf_margin.unwrap_or(fallback_npm);
+        return latest_adj_fcf_margin.unwrap_or(fallback_npm);
     }
     vals.sort_by(f64::total_cmp);
     let mid = vals.len() / 2;
@@ -1042,6 +1159,7 @@ mod tests {
             &facts,
             &usd_quote(100.0),
             None,
+            None,
             "2026-12-05T00:00:00Z".into(),
         )
         .unwrap();
@@ -1079,8 +1197,40 @@ mod tests {
                 { "form": "10-Q", "fp": "Q1", "start": "2026-01-01", "end": "2026-03-31", "filed": "2026-05-01", "val": 1e9 }
             ]}}
         }}});
-        let err = parse_company_facts("GAP", "Gap Co", "0000000001", &gapped, &usd_quote(10.0), None, "".into())
+        let err = parse_company_facts("GAP", "Gap Co", "0000000001", &gapped, &usd_quote(10.0), None, None, "".into())
             .unwrap_err();
         assert!(matches!(err, EdgarError::MissingData { .. }));
+
+        // Separate cash + AvailableForSaleSecuritiesDebtSecuritiesCurrent must sum when combined tag is absent (RDDT pattern).
+        let split_cash = json!({ "facts": { "us-gaap": {
+            "Revenues": { "units": { "USD": [
+                { "form": "10-K", "start": "2025-01-01", "end": "2025-12-31", "filed": "2026-02-01", "val": 3e9 }
+            ]}},
+            "NetIncomeLoss": { "units": { "USD": [
+                { "form": "10-K", "start": "2025-01-01", "end": "2025-12-31", "filed": "2026-02-01", "val": 1e9 }
+            ]}},
+            "WeightedAverageNumberOfDilutedSharesOutstanding": { "units": { "shares": [
+                { "form": "10-K", "start": "2025-01-01", "end": "2025-12-31", "filed": "2026-02-01", "val": 200e6 }
+            ]}},
+            "CashAndCashEquivalentsAtCarryingValue": { "units": { "USD": [
+                { "form": "10-Q", "end": "2026-09-30", "filed": "2026-10-30", "val": 1_357.6e6 }
+            ]}},
+            "AvailableForSaleSecuritiesDebtSecuritiesCurrent": { "units": { "USD": [
+                { "form": "10-Q", "end": "2026-09-30", "filed": "2026-10-30", "val": 1_675.8e6 }
+            ]}}
+        }}});
+        let rddt_like = parse_company_facts(
+            "RDDT",
+            "Reddit",
+            "0001713445",
+            &split_cash,
+            &usd_quote(100.0),
+            None,
+            None,
+            "".into(),
+        )
+        .unwrap();
+        assert!((rddt_like.cash_m.unwrap() - 3_033.4).abs() < 1e-6);
+        assert!((rddt_like.enterprise_value_m.unwrap() - (20_000.0 - 3_033.4)).abs() < 1e-6);
     }
 }
