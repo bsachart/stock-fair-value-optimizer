@@ -73,15 +73,43 @@ Single Rust binary (CLI + embedded Axum HTTP server + SQLite) paired with a stat
 - `dcf`: Pure functions with zero I/O. Takes `(Snapshot, Assumptions)` and returns `Valuation`.
 - `store`: Hides SQLite schema and queries behind save/load methods for snapshots, Antigravity-generated analyses, and valuation runs.
 
-## Commands (Planned)
+## Quick Start
+
+### 1. Build the Svelte UI
 
 ```bash
-# Run a valuation from the terminal and save it to SQLite
-fairvalue run AAPL --years 5 --discount-rate 0.10
-
-# Start the local web UI and API (serves Svelte UI + JSON API)
-fairvalue serve --port 3000
+cd frontend
+npm install
+npm run build
 ```
+
+### 2. Run the Rust CLI or Web UI
+
+```bash
+# Fetch live SEC EDGAR 10-K financials + Yahoo price for a ticker
+cargo run --manifest-path backend/Cargo.toml -- fetch AAPL
+
+# Start the local web UI + JSON API on http://127.0.0.1:3000
+cargo run --manifest-path backend/Cargo.toml -- serve --port 3000
+
+# Run a standalone DCF calculation from the terminal
+cargo run --manifest-path backend/Cargo.toml -- dcf \
+  --ticker AAPL --sales 391000 --shares 15400 --price 225 \
+  --years 5 --sales-growth 0.08 --npm 0.26 --exit-multiple 22 --fcf-conversion 0.95
+
+# Import Gemini/Antigravity prefilled assumptions and tailwinds/headwinds JSON
+cargo run --manifest-path backend/Cargo.toml -- import-analysis AAPL --file analysis.json
+```
+
+### 3. Verify and Export TypeScript Types
+
+```bash
+cargo test --manifest-path backend/Cargo.toml
+cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings
+cd frontend && npm run check && npm run build
+```
+
+Running `cargo test` automatically regenerates TypeScript types from Rust `serde` structs into `frontend/src/lib/types/` via `ts-rs`.
 
 ## Configuration
 
