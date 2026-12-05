@@ -1,4 +1,5 @@
 pub mod dcf;
+pub mod portfolio;
 
 #[cfg(feature = "server")]
 pub mod edgar;

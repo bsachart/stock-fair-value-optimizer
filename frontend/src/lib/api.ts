@@ -4,6 +4,8 @@ import type { CompanyBaseline } from './types/CompanyBaseline';
 import type { CompanySnapshot } from './types/CompanySnapshot';
 import type { EvaluateRequest } from './types/EvaluateRequest';
 import type { EvaluateResponse } from './types/EvaluateResponse';
+import type { PortfolioOptimizeRequest } from './types/PortfolioOptimizeRequest';
+import type { PortfolioOptimizeResponse } from './types/PortfolioOptimizeResponse';
 import type { TickerAnalysis } from './types/TickerAnalysis';
 import type { TickerSummary } from './types/TickerSummary';
 import type { TickerWorkspace } from './types/TickerWorkspace';
@@ -16,6 +18,7 @@ const STORAGE_PREFIX = 'fairvalue:v1:analysis:';
 interface WasmDcfModule {
   default: (input?: { module_or_path: string } | RequestInfo | URL) => Promise<unknown>;
   evaluate_dcf_json: (reqJson: string) => string;
+  optimize_portfolio_json: (reqJson: string) => string;
 }
 
 let wasmPromise: Promise<WasmDcfModule> | null = null;
@@ -50,6 +53,15 @@ async function evalWasm(body: EvaluateRequest): Promise<EvaluateResponse> {
   const mod = await loadWasm();
   try {
     return JSON.parse(mod.evaluate_dcf_json(JSON.stringify(body))) as EvaluateResponse;
+  } catch (err) {
+    throw new Error(err instanceof Error ? err.message : String(err));
+  }
+}
+
+async function optimizeWasm(body: PortfolioOptimizeRequest): Promise<PortfolioOptimizeResponse> {
+  const mod = await loadWasm();
+  try {
+    return JSON.parse(mod.optimize_portfolio_json(JSON.stringify(body))) as PortfolioOptimizeResponse;
   } catch (err) {
     throw new Error(err instanceof Error ? err.message : String(err));
   }
@@ -138,6 +150,12 @@ const serverApi = {
       body: JSON.stringify(body),
       signal,
     }),
+  optimizePortfolio: (body: PortfolioOptimizeRequest, signal?: AbortSignal) =>
+    request<PortfolioOptimizeResponse>('/api/portfolio/optimize', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
 };
 
 const staticApi = {
@@ -152,8 +170,11 @@ const staticApi = {
           const { valuation } = await evalSnapshot(ws.snapshot, saved.assumptions);
           return {
             ...item,
+            market_cap_m: ws.snapshot.market_cap_m,
+            fair_equity_value: valuation.fair_equity_value,
             fair_value_per_share: valuation.fair_value_per_share,
             upside_pct: valuation.upside_pct,
+            horizon: valuation.horizon,
             source: saved.source,
             updated_at: saved.updated_at,
           };
@@ -200,6 +221,8 @@ const staticApi = {
 
   deleteTicker: async (): Promise<void> => {},
   evaluateDcf: (body: EvaluateRequest): Promise<EvaluateResponse> => evalWasm(body),
+  optimizePortfolio: (body: PortfolioOptimizeRequest): Promise<PortfolioOptimizeResponse> =>
+    optimizeWasm(body),
 };
 
 export const api = isStaticMode ? staticApi : serverApi;

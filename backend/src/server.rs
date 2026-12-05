@@ -18,6 +18,9 @@ use crate::dcf::{
     default_sensitivity, evaluate,
 };
 use crate::edgar::{CompanySnapshot, EdgarError, fetch_snapshot, normalize_ticker};
+use crate::portfolio::{
+    PortfolioError, PortfolioOptimizeRequest, PortfolioOptimizeResponse, optimize as optimize_portfolio_fn,
+};
 use crate::store::{AnalysisInput, Store, StoreError, TickerAnalysis};
 
 #[derive(Clone)]
@@ -41,8 +44,11 @@ pub struct TickerSummary {
     pub ticker: String,
     pub company_name: String,
     pub current_price: f64,
+    pub market_cap_m: f64,
+    pub fair_equity_value: Option<f64>,
     pub fair_value_per_share: Option<f64>,
     pub upside_pct: Option<f64>,
+    pub horizon: Option<usize>,
     pub source: String,
     pub updated_at: String,
 }
@@ -62,8 +68,11 @@ impl TickerWorkspace {
             ticker: self.snapshot.ticker.clone(),
             company_name: self.snapshot.company_name.clone(),
             current_price: self.snapshot.current_price,
+            market_cap_m: self.snapshot.market_cap_m,
+            fair_equity_value: Some(self.valuation.fair_equity_value),
             fair_value_per_share: Some(self.valuation.fair_value_per_share),
             upside_pct: Some(self.valuation.upside_pct),
+            horizon: Some(self.valuation.horizon),
             source: self.analysis.input.source.clone(),
             updated_at: self.analysis.updated_at.clone(),
         }
@@ -94,6 +103,12 @@ impl IntoResponse for ApiError {
 
 impl From<DcfError> for ApiError {
     fn from(e: DcfError) -> Self {
+        Self::BadRequest(e.to_string())
+    }
+}
+
+impl From<PortfolioError> for ApiError {
+    fn from(e: PortfolioError) -> Self {
         Self::BadRequest(e.to_string())
     }
 }
@@ -157,6 +172,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .route("/api/tickers/{ticker}", get(get_ticker).delete(delete_ticker))
         .route("/api/tickers/{ticker}/analysis", put(update_analysis))
         .route("/api/dcf/evaluate", post(evaluate_dcf))
+        .route("/api/portfolio/optimize", post(optimize_portfolio))
         .layer(cors)
         .with_state(state);
 
@@ -188,26 +204,31 @@ async fn list_tickers(State(state): State<AppState>) -> Result<Json<Vec<TickerSu
         let records = store.list_records()?;
         let mut out = Vec::with_capacity(records.len());
         for rec in records {
-            let (fv, upside, source) = match rec.analysis {
+            let (fair_eq, fv, upside, horizon, source) = match rec.analysis {
                 Some(a) => match evaluate(&rec.snapshot.baseline(), &a.input.assumptions) {
                     Ok(v) => (
+                        Some(v.fair_equity_value),
                         Some(v.fair_value_per_share),
                         Some(v.upside_pct),
+                        Some(v.horizon),
                         a.input.source,
                     ),
                     Err(err) => {
                         eprintln!("saved analysis DCF error for {}: {err}", rec.snapshot.ticker);
-                        (None, None, a.input.source)
+                        (None, None, None, None, a.input.source)
                     }
                 },
-                None => (None, None, "snapshot".to_string()),
+                None => (None, None, None, None, "snapshot".to_string()),
             };
             out.push(TickerSummary {
                 ticker: rec.snapshot.ticker,
                 company_name: rec.snapshot.company_name,
                 current_price: rec.snapshot.current_price,
+                market_cap_m: rec.snapshot.market_cap_m,
+                fair_equity_value: fair_eq,
                 fair_value_per_share: fv,
                 upside_pct: upside,
+                horizon,
                 source,
                 updated_at: rec.updated_at,
             });
@@ -306,6 +327,12 @@ async fn evaluate_dcf(Json(req): Json<EvaluateRequest>) -> Result<Json<EvaluateR
     let valuation = evaluate(&req.baseline, &req.assumptions)?;
     let sensitivity = default_sensitivity(&req.baseline, &req.assumptions)?;
     Ok(Json(EvaluateResponse { valuation, sensitivity }))
+}
+
+async fn optimize_portfolio(
+    Json(req): Json<PortfolioOptimizeRequest>,
+) -> Result<Json<PortfolioOptimizeResponse>, ApiError> {
+    Ok(Json(optimize_portfolio_fn(&req)?))
 }
 
 #[cfg(test)]

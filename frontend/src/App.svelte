@@ -4,6 +4,7 @@
   import CapitalStructureCard from "./lib/components/CapitalStructureCard.svelte";
   import DriverCard from "./lib/components/DriverCard.svelte";
   import FinancialModel from "./lib/components/FinancialModel.svelte";
+  import PortfolioPage from "./lib/components/PortfolioPage.svelte";
   import ProjectionChart from "./lib/components/ProjectionChart.svelte";
   import SensitivityTable from "./lib/components/SensitivityTable.svelte";
   import {
@@ -21,6 +22,7 @@
 
   const store = createWorkspaceStore();
 
+  let activePage = $state<"valuation" | "portfolio">("valuation");
   let tickerInput = $state("");
   let histView = $state<"quarterly" | "annual">("quarterly");
   let heroEl = $state<HTMLElement | null>(null);
@@ -60,7 +62,7 @@
   }
 </script>
 
-{#if showStickyPv && store.workspace && store.valuation}
+{#if activePage === "valuation" && showStickyPv && store.workspace && store.valuation}
   {@const snap = store.workspace.snapshot}
   {@const val = store.valuation}
   {@const cur = snap.currency}
@@ -85,9 +87,27 @@
   <header class="appbar">
     <div class="brand">
       <h1>Fair Value</h1>
+      <div class="segmented" role="tablist" aria-label="Workspace mode">
+        <button
+          role="tab"
+          aria-selected={activePage === "valuation"}
+          class={activePage === "valuation" ? "seg-active" : ""}
+          onclick={() => (activePage = "valuation")}
+        >
+          Valuation
+        </button>
+        <button
+          role="tab"
+          aria-selected={activePage === "portfolio"}
+          class={activePage === "portfolio" ? "seg-active" : ""}
+          onclick={() => (activePage = "portfolio")}
+        >
+          Portfolio <span class="nav-wip">WIP</span>
+        </button>
+      </div>
     </div>
 
-    {#if store.tickers.length > 0}
+    {#if activePage === "valuation" && store.tickers.length > 0}
       <nav class="ticker-strip" aria-label="Saved tickers">
         {#each store.tickers as item (item.ticker)}
           <div
@@ -120,7 +140,7 @@
       </nav>
     {/if}
 
-    {#if !isStaticMode}
+    {#if activePage === "valuation" && !isStaticMode}
       <form class="fetch-form" onsubmit={handleFetch}>
         <input
           type="text"
@@ -150,7 +170,15 @@
     </div>
   {/if}
 
-  {#if store.workspace && store.draft && store.valuation && store.sensitivity}
+  {#if activePage === "portfolio"}
+    <PortfolioPage
+      tickers={store.tickers}
+      onOpenTicker={(ticker) => {
+        activePage = "valuation";
+        store.openTicker(ticker);
+      }}
+    />
+  {:else if store.workspace && store.draft && store.valuation && store.sensitivity}
     {@const snap = store.workspace.snapshot}
     {@const draft = store.draft}
     {@const valuation = store.valuation}

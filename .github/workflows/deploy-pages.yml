@@ -69,9 +69,8 @@ jobs:
         run: |
           wasm-pack build backend \
             --target web \
-            --no-default-features \
-            --features wasm \
-            --out-dir ../frontend/public/wasm
+            --out-dir ../frontend/public/wasm \
+            -- --no-default-features --features wasm
           rm -f frontend/public/wasm/.gitignore
 
       - name: Build static Svelte SPA for GitHub Pages
