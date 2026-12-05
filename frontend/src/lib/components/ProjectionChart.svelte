@@ -1,15 +1,15 @@
 <script lang="ts">
-  import { formatMoneyM } from '../format';
+  import { formatMoneyM, formatPct, formatPrice } from '../format';
   import type { CompanySnapshot } from '../types/CompanySnapshot';
   import type { Valuation } from '../types/Valuation';
 
   interface Props {
-    cadence: 'annual' | 'quarterly';
     snapshot: CompanySnapshot;
     valuation: Valuation;
+    baseYear: number;
   }
 
-  let { cadence, snapshot, valuation }: Props = $props();
+  let { snapshot, valuation, baseYear }: Props = $props();
 
   interface BarPoint {
     label: string;
@@ -24,44 +24,21 @@
   const RIGHT = 628;
 
   const cur = $derived(snapshot.currency);
-  const useQuarterly = $derived(cadence === 'quarterly' && snapshot.quarterly_history.length > 0);
-  const histQuarters = $derived(snapshot.quarterly_history.slice(-8));
-  const projQuarters = $derived(valuation.quarterly_projections.slice(0, 12));
 
-  const points = $derived<BarPoint[]>(
-    useQuarterly
-      ? [
-          ...histQuarters.map((q) => ({
-            label: q.label.replace('FY', ''),
-            sales: q.sales_m,
-            fcf: q.adj_fcf_m ?? q.fcf_m,
-            projected: false,
-          })),
-          ...projQuarters.map((p) => {
-            const yr = snapshot.base_year + p.year;
-            return {
-              label: `${String(yr).slice(-2)} Q${p.quarter}`,
-              sales: p.sales,
-              fcf: p.fcf,
-              projected: true,
-            };
-          }),
-        ]
-      : [
-          ...snapshot.annual_history.map((h) => ({
-            label: String(h.fiscal_year),
-            sales: h.sales_m,
-            fcf: h.adj_fcf_m ?? h.fcf_m,
-            projected: false,
-          })),
-          ...valuation.projections.map((p) => ({
-            label: String(snapshot.base_year + p.year),
-            sales: p.sales,
-            fcf: p.fcf,
-            projected: true,
-          })),
-        ]
-  );
+  const points = $derived<BarPoint[]>([
+    ...snapshot.annual_history.slice(-5).map((h) => ({
+      label: String(h.fiscal_year),
+      sales: h.sales_m,
+      fcf: h.fcf_m,
+      projected: false,
+    })),
+    ...valuation.projections.map((p) => ({
+      label: String(baseYear + p.year),
+      sales: p.sales,
+      fcf: p.fcf,
+      projected: true,
+    })),
+  ]);
 
   const maxPos = $derived(
     Math.max(1, ...points.flatMap((p) => [p.sales, p.fcf !== null ? Math.max(0, p.fcf) : 0]))
@@ -84,6 +61,11 @@
   const canShowSplit = $derived(pvFcf >= 0 && pvTv >= 0 && pvFcf + pvTv > 0);
   const fcfSharePct = $derived(canShowSplit ? (pvFcf / (pvFcf + pvTv)) * 100 : 0);
   const tvSharePct = $derived(100 - fcfSharePct);
+  const sharesLabel = $derived(
+    snapshot.diluted_shares_m >= 1000
+      ? `${(snapshot.diluted_shares_m / 1000).toFixed(2)}B`
+      : `${snapshot.diluted_shares_m.toFixed(0)}M`
+  );
 
   const showLabel = (i: number, total: number) => {
     if (total <= 14) return true;
@@ -93,27 +75,21 @@
   };
 </script>
 
-<div class="card">
+<div class="card chart-card">
   <div class="card-head">
-    <div>
-      <h3>{useQuarterly ? 'Quarterly' : 'Annual'} Sales &amp; SBC-Adjusted FCF</h3>
-      {#if useQuarterly && (snapshot.quarterly_history.length > 8 || valuation.quarterly_projections.length > 12)}
-        <span class="sub">
-          Showing latest {histQuarters.length}Q history + first {projQuarters.length}Q forecast
-        </span>
-      {/if}
-    </div>
+    <h3>Annual Sales &amp; Free Cash Flow</h3>
     <div class="legend">
-      <span><i class="dot hist"></i>Historical Sales</span>
-      <span><i class="dot proj"></i>Projected Sales</span>
-      <span><i class="dot fcf"></i>Adj. FCF</span>
+      <span><i class="dot hist"></i>Historical</span>
+      <span><i class="dot proj"></i>Projected</span>
+      <span><i class="dot fcf"></i>FCF</span>
       {#if minNeg < 0}
-        <span><i class="dot neg"></i>Negative Adj. FCF</span>
+        <span><i class="dot neg"></i>Neg. FCF</span>
       {/if}
     </div>
   </div>
 
-  <svg viewBox="0 0 640 220" class="chart" role="img" aria-label="Historical and projected sales and SBC-adjusted free cash flow">
+  <div class="svg-wrap">
+    <svg viewBox="0 0 640 220" class="chart" role="img" aria-label="Historical and projected annual sales and free cash flow">
     {#each ticks as tick}
       {@const y = scaleY(tick)}
       <line x1={LEFT - 4} y1={y} x2={RIGHT} y2={y} class={tick === 0 ? 'zero-line' : 'grid-line'} />
@@ -153,7 +129,7 @@
             rx="2"
             class={pt.fcf < 0 ? 'bar-neg' : 'bar-fcf'}
           >
-            <title>{pt.label} Adj. FCF: {formatMoneyM(pt.fcf, cur)}</title>
+            <title>{pt.label} FCF: {formatMoneyM(pt.fcf, cur)}</title>
           </rect>
         {/if}
         {#if showLabel(i, points.length)}
@@ -163,12 +139,13 @@
         {/if}
       </g>
     {/each}
-  </svg>
+    </svg>
+  </div>
 
   <div class="pv-split">
     <div class="pv-labels">
       <span>
-        PV of Adj. FCF: <strong>{formatMoneyM(pvFcf, cur)}</strong>
+        PV of FCF: <strong>{formatMoneyM(pvFcf, cur)}</strong>
         {#if canShowSplit}({fcfSharePct.toFixed(0)}%){/if}
       </span>
       <span>
@@ -182,10 +159,21 @@
         <div class="pv-tv" style="width: {tvSharePct}%"></div>
       </div>
     {/if}
+    <div class="pv-bridge">
+      <span>
+        Fair Equity: <strong>{formatMoneyM(valuation.fair_equity_value, cur)}</strong>
+        &divide; {sharesLabel} sh = <strong>{formatPrice(valuation.fair_value_per_share, cur)}/sh</strong>
+      </span>
+      <span>
+        Avg. FCF Yield: <strong>{formatPct(valuation.avg_fcf_yield_on_price)}</strong>
+      </span>
+    </div>
   </div>
 </div>
 
 <style>
+  .chart-card { display: flex; flex-direction: column; height: 100%; }
+  .svg-wrap { flex: 1; display: flex; align-items: center; }
   .chart { width: 100%; height: auto; display: block; }
   .grid-line { stroke: var(--border); stroke-dasharray: 2 3; }
   .zero-line { stroke: #475569; stroke-width: 1.2; }
@@ -200,10 +188,21 @@
   .dot.proj { background: #38bdf8; }
   .dot.fcf { background: #34d399; }
   .dot.neg { background: #fb7185; }
-  .pv-split { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--border); }
-  .pv-labels { display: flex; justify-content: space-between; font-size: 0.8rem; color: var(--muted); margin-bottom: 0.4rem; gap: 0.5rem; flex-wrap: wrap; }
+  .pv-split { margin-top: 0.85rem; padding-top: 0.85rem; border-top: 1px solid var(--border); }
+  .pv-labels { display: flex; justify-content: space-between; font-size: 0.82rem; color: var(--muted); margin-bottom: 0.45rem; gap: 0.5rem; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
   .pv-labels strong { color: var(--text); }
   .pv-bar { display: flex; height: 7px; border-radius: 999px; overflow: hidden; background: var(--surface-2); }
   .pv-fcf { background: #34d399; }
   .pv-tv { background: #38bdf8; }
+  .pv-bridge {
+    margin-top: 0.6rem;
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    font-size: 0.8rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .pv-bridge strong { color: var(--text); }
 </style>

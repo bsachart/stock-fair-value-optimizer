@@ -14,10 +14,6 @@ pub const DEFAULT_HORIZON: usize = 5;
 pub const DEFAULT_DISCOUNT_RATE: f64 = 0.10;
 pub const MAX_HORIZON: usize = 100;
 
-const SOLVER_ITERATIONS: usize = 100;
-const BRACKET_TOLERANCE: f64 = 1e-12;
-const ROOT_TOLERANCE_RATIO: f64 = 1e-10;
-
 /// `current_sales` and `diluted_shares` must share the same scale.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -92,20 +88,6 @@ pub struct YearProjection {
     pub pv_fcf: f64,
 }
 
-/// Smooth intra-year quarterly breakdown whose 4 quarters sum identically to each annual projection.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct QuarterProjection {
-    pub index: usize,
-    pub year: usize,
-    pub quarter: u8,
-    pub label: String,
-    pub sales: f64,
-    pub net_income: f64,
-    pub fcf: f64,
-    pub pv_fcf: f64,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Valuation {
@@ -113,7 +95,6 @@ pub struct Valuation {
     pub discount_rate: f64,
     pub exit_multiple: f64,
     pub projections: Vec<YearProjection>,
-    pub quarterly_projections: Vec<QuarterProjection>,
     pub terminal_value: f64,
     pub pv_terminal_value: f64,
     pub pv_fcf_total: f64,
@@ -124,11 +105,7 @@ pub struct Valuation {
     pub upside_pct: f64,
     /// `(fair_value_per_share - current_price) / fair_value_per_share`, or `None` if fair value <= 0.
     pub margin_of_safety_pct: Option<f64>,
-    /// Unique annualized return when buying at `current_price` (requires single sign change).
-    pub implied_irr: Option<f64>,
-    /// Unique constant annual sales growth over `N` years that sets fair value equal to `current_price`.
-    pub market_implied_sales_cagr: Option<f64>,
-    /// Average annual projected FCF over `N` years divided by current market cap (shareholder FCF yield on today's price).
+    /// Average annual projected FCF over `N` years divided by current market cap.
     pub avg_fcf_yield_on_price: f64,
 }
 
@@ -184,7 +161,6 @@ pub fn evaluate(
 
     let (projections, terminal_value, pv_fcf_total, pv_terminal_value) =
         project(company.current_sales, assumptions)?;
-    let quarterly_projections = expand_quarterly(&projections)?;
 
     let fair_equity_value = check_finite("fair_equity_value", pv_fcf_total + pv_terminal_value)?;
     let fair_value_per_share =
@@ -198,19 +174,14 @@ pub fn evaluate(
         .filter(|v| v.is_finite());
 
     let market_cap = check_finite("market_cap", company.current_price * company.diluted_shares)?;
-    let fcfs: Vec<f64> = projections.iter().map(|p| p.fcf).collect();
-    let avg_annual_fcf = fcfs.iter().sum::<f64>() / projections.len() as f64;
+    let avg_annual_fcf = projections.iter().map(|p| p.fcf).sum::<f64>() / projections.len() as f64;
     let avg_fcf_yield_on_price = check_finite("avg_fcf_yield_on_price", avg_annual_fcf / market_cap)?;
-    let implied_irr = solve_implied_irr(&fcfs, terminal_value, market_cap);
-    let market_implied_sales_cagr =
-        solve_market_implied_sales_cagr(company.current_sales, market_cap, assumptions);
 
     Ok(Valuation {
         horizon: assumptions.horizon(),
         discount_rate: assumptions.discount_rate,
         exit_multiple: assumptions.exit_multiple,
         projections,
-        quarterly_projections,
         terminal_value,
         pv_terminal_value,
         pv_fcf_total,
@@ -219,8 +190,6 @@ pub fn evaluate(
         current_price: company.current_price,
         upside_pct,
         margin_of_safety_pct,
-        implied_irr,
-        market_implied_sales_cagr,
         avg_fcf_yield_on_price,
     })
 }
@@ -398,208 +367,6 @@ fn project(
     Ok((projections, terminal_value, pv_fcf_total, pv_terminal_value))
 }
 
-/// Distribute each projected year across 4 smoothly compounding quarters whose sales,
-/// net income, FCF, and PV(FCF) sum identically to the annual projection.
-fn expand_quarterly(annual: &[YearProjection]) -> Result<Vec<QuarterProjection>, DcfError> {
-    let mut out = Vec::with_capacity(annual.len() * 4);
-    for p in annual {
-        let q_step = (1.0 + p.sales_growth).powf(0.25);
-        let weights = [q_step, q_step.powi(2), q_step.powi(3), q_step.powi(4)];
-        let w_sum: f64 = weights.iter().sum();
-
-        for (q_idx, &w) in weights.iter().enumerate() {
-            let share = if w_sum > 0.0 && w_sum.is_finite() { w / w_sum } else { 0.25 };
-            let q_num = (q_idx + 1) as u8;
-            let index = (p.year - 1) * 4 + (q_idx + 1);
-
-            out.push(QuarterProjection {
-                index,
-                year: p.year,
-                quarter: q_num,
-                label: format!("Y+{} Q{}", p.year, q_num),
-                sales: check_finite("quarterly_sales", p.sales * share)?,
-                net_income: check_finite("quarterly_net_income", p.net_income * share)?,
-                fcf: check_finite("quarterly_fcf", p.fcf * share)?,
-                pv_fcf: check_finite("quarterly_pv_fcf", p.pv_fcf * share)?,
-            });
-        }
-    }
-    Ok(out)
-}
-
-/// Unique `r > -1` where `PV(fcfs, terminal_value, r) == target`.
-/// Uses Descartes' rule of signs to reject multi-root cash-flow streams.
-fn solve_implied_irr(fcfs: &[f64], terminal_value: f64, target: f64) -> Option<f64> {
-    let n = fcfs.len();
-    let mut flows = Vec::with_capacity(n + 1);
-    flows.push(-target);
-    for (idx, &fcf) in fcfs.iter().enumerate() {
-        flows.push(if idx + 1 == n { fcf + terminal_value } else { fcf });
-    }
-    if count_sign_changes(&flows) != 1 {
-        return None;
-    }
-
-    let npv = |rate: f64| -> f64 {
-        let mut factor = 1.0;
-        let mut total = -target;
-        for &cf in &flows[1..] {
-            factor *= 1.0 + rate;
-            total += cf / factor;
-        }
-        total
-    };
-
-    let mut low = 0.0;
-    let mut f_low = npv(low);
-    for k in 1..=250 {
-        if f_low >= 0.0 {
-            break;
-        }
-        low = 10_f64.powf(-(k as f64) / n as f64) - 1.0;
-        f_low = npv(low);
-        if !f_low.is_finite() {
-            return None;
-        }
-    }
-    if f_low < 0.0 {
-        return None;
-    }
-
-    let mut high = low.max(0.0);
-    let mut step = 0.5;
-    loop {
-        let f_high = npv(high);
-        if !f_high.is_finite() {
-            return None;
-        }
-        if f_high <= 0.0 {
-            break;
-        }
-        high += step;
-        step *= 2.0;
-        if high > 1e6 {
-            return None;
-        }
-    }
-
-    bisect_root(low, high, target * ROOT_TOLERANCE_RATIO, npv)
-}
-
-fn count_sign_changes(series: &[f64]) -> usize {
-    let mut prev = 0_i8;
-    let mut changes = 0;
-    for &val in series {
-        let sign = if val > 0.0 { 1 } else if val < 0.0 { -1 } else { 0 };
-        if sign != 0 {
-            if prev != 0 && prev != sign {
-                changes += 1;
-            }
-            prev = sign;
-        }
-    }
-    changes
-}
-
-/// Unique constant annual sales growth `g > -1` where `fair_equity_value(g) == target`.
-fn solve_market_implied_sales_cagr(
-    current_sales: f64,
-    target: f64,
-    assumptions: &Assumptions,
-) -> Option<f64> {
-    let n = assumptions.years.len();
-    let mut coeffs = Vec::with_capacity(n + 1);
-    coeffs.push(-target);
-    let mut discount = 1.0;
-    for (idx, yr) in assumptions.years.iter().enumerate() {
-        discount *= 1.0 + assumptions.discount_rate;
-        let terminal_contrib = if idx + 1 == n {
-            yr.net_profit_margin * assumptions.exit_multiple
-        } else {
-            0.0
-        };
-        let c = current_sales * (yr.fcf_margin + terminal_contrib) / discount;
-        if !c.is_finite() {
-            return None;
-        }
-        coeffs.push(c);
-    }
-    if count_sign_changes(&coeffs) != 1 {
-        return None;
-    }
-
-    let mut probe = assumptions.clone();
-    let mut equity_err = |growth: f64| -> f64 {
-        probe.years.iter_mut().for_each(|y| y.sales_growth = growth);
-        match project(current_sales, &probe) {
-            Ok((_, _, pv_fcf, pv_tv)) => (pv_fcf + pv_tv) - target,
-            Err(_) => f64::NAN,
-        }
-    };
-
-    let low = -1.0;
-    let f_low = equity_err(low);
-    if !f_low.is_finite() || f_low >= 0.0 {
-        return None;
-    }
-
-    let mut high = 0.5;
-    loop {
-        let f_high = equity_err(high);
-        if !f_high.is_finite() {
-            return None;
-        }
-        if f_high >= 0.0 {
-            break;
-        }
-        high = high * 2.0 + 0.5;
-        if high > 100.0 {
-            return None;
-        }
-    }
-
-    bisect_root(low, high, target * ROOT_TOLERANCE_RATIO, equity_err).filter(|&g| g > -1.0)
-}
-
-fn bisect_root(mut low: f64, mut high: f64, tol: f64, mut f: impl FnMut(f64) -> f64) -> Option<f64> {
-    let mut f_low = f(low);
-    let f_high = f(high);
-    if !f_low.is_finite() || !f_high.is_finite() {
-        return None;
-    }
-    if f_low.abs() <= tol {
-        return Some(low);
-    }
-    if f_high.abs() <= tol {
-        return Some(high);
-    }
-    if f_low.signum() == f_high.signum() {
-        return None;
-    }
-
-    for _ in 0..SOLVER_ITERATIONS {
-        let mid = 0.5 * (low + high);
-        let f_mid = f(mid);
-        if !f_mid.is_finite() {
-            return None;
-        }
-        if f_mid.abs() <= tol || (high - low).abs() <= BRACKET_TOLERANCE {
-            return Some(mid);
-        }
-        if f_low.signum() == f_mid.signum() {
-            low = mid;
-            f_low = f_mid;
-        } else {
-            high = mid;
-        }
-    }
-
-    let mid = 0.5 * (low + high);
-    let f_mid = f(mid);
-    (f_mid.is_finite() && (f_mid.abs() <= tol || (high - low).abs() <= BRACKET_TOLERANCE))
-        .then_some(mid)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn hand_calculated_uniform_decoupled_fcf_margin_and_quarterly_sum() {
+    fn hand_calculated_uniform_present_value_and_decoupled_fcf_margin() {
         // 10% growth == 10% discount rate:
         //   NPM = 20% -> Yr-5 Terminal = 200 * 1.1^5 * 15 -> PV(TV) = 3000
         //   FCF Margin = 16% -> PV(FCF_t) = 160/yr -> PV(FCF_total) = 800
@@ -625,81 +392,32 @@ mod tests {
         let val = evaluate(&sample(), &Assumptions::uniform(5, 0.10, 0.20, 0.16, 15.0)).unwrap();
         approx(val.pv_fcf_total, 800.0, 1e-9);
         approx(val.pv_terminal_value, 3_000.0, 1e-9);
+        approx(val.fair_equity_value, 3_800.0, 1e-9);
         approx(val.fair_value_per_share, 38.0, 1e-9);
-        assert_eq!(val.quarterly_projections.len(), 20);
-
-        // Year 1 quarters sum identically to Year 1 annual figures (including PV(FCF)).
-        let y1_q_sales: f64 = val.quarterly_projections[0..4].iter().map(|q| q.sales).sum();
-        let y1_q_fcf: f64 = val.quarterly_projections[0..4].iter().map(|q| q.fcf).sum();
-        let y1_q_pv: f64 = val.quarterly_projections[0..4].iter().map(|q| q.pv_fcf).sum();
-        approx(y1_q_sales, val.projections[0].sales, 1e-9);
-        approx(y1_q_fcf, val.projections[0].fcf, 1e-9);
-        approx(y1_q_pv, val.projections[0].pv_fcf, 1e-9);
     }
 
     #[test]
-    fn irr_and_market_implied_cagr_round_trip() {
+    fn per_year_schedule_and_overflow_guard() {
         let co = CompanyBaseline {
-            current_sales: 391_000.0,
-            diluted_shares: 15_400.0,
-            current_price: 225.0,
+            current_sales: 1_000.0,
+            diluted_shares: 100.0,
+            current_price: 50.0,
         };
         let assumptions = Assumptions {
             years: vec![
-                YearAssumption { sales_growth: 0.10, net_profit_margin: 0.24, fcf_margin: 0.22 },
-                YearAssumption { sales_growth: 0.08, net_profit_margin: 0.25, fcf_margin: 0.23 },
-                YearAssumption { sales_growth: 0.07, net_profit_margin: 0.26, fcf_margin: 0.24 },
-                YearAssumption { sales_growth: 0.06, net_profit_margin: 0.26, fcf_margin: 0.25 },
-                YearAssumption { sales_growth: 0.05, net_profit_margin: 0.27, fcf_margin: 0.26 },
+                YearAssumption { sales_growth: 0.20, net_profit_margin: 0.10, fcf_margin: 0.05 },
+                YearAssumption { sales_growth: 0.10, net_profit_margin: 0.20, fcf_margin: 0.15 },
             ],
-            exit_multiple: 22.0,
+            exit_multiple: 15.0,
             discount_rate: 0.10,
         };
-
+        // Yr 1: sales = 1200, fcf = 60, pv_fcf = 60 / 1.1
+        // Yr 2: sales = 1320, ni = 264, fcf = 198, pv_fcf = 198 / 1.21, tv = 264 * 15 = 3960, pv_tv = 3960 / 1.21
         let val = evaluate(&co, &assumptions).unwrap();
-        let irr = val.implied_irr.unwrap();
-        approx(
-            evaluate(&co, &assumptions.clone().with_discount_rate(irr))
-                .unwrap()
-                .fair_value_per_share,
-            co.current_price,
-            1e-6,
-        );
-
-        let cagr = val.market_implied_sales_cagr.unwrap();
-        let mut probe = assumptions;
-        probe.years.iter_mut().for_each(|y| y.sales_growth = cagr);
-        approx(
-            evaluate(&co, &probe).unwrap().fair_value_per_share,
-            co.current_price,
-            1e-6,
-        );
-    }
-
-    #[test]
-    fn negative_irr_non_monotonic_cagr_and_overflow() {
-        let expensive = CompanyBaseline {
-            current_sales: 1_000.0,
-            diluted_shares: 100.0,
-            current_price: 200.0,
-        };
-        let neg_irr = evaluate(&expensive, &Assumptions::uniform(5, 0.05, 0.10, 0.08, 10.0))
-            .unwrap()
-            .implied_irr
-            .unwrap();
-        assert!(neg_irr < 0.0);
-
-        let non_monotonic = Assumptions {
-            years: vec![
-                YearAssumption { sales_growth: 0.1, net_profit_margin: 0.25, fcf_margin: 0.20 },
-                YearAssumption { sales_growth: 0.1, net_profit_margin: -0.10, fcf_margin: -0.10 },
-            ],
-            exit_multiple: 10.0,
-            discount_rate: 0.10,
-        };
-        let res = evaluate(&sample(), &non_monotonic).unwrap();
-        assert_eq!(res.implied_irr, None);
-        assert_eq!(res.market_implied_sales_cagr, None);
+        approx(val.projections[0].sales, 1_200.0, 1e-9);
+        approx(val.projections[1].sales, 1_320.0, 1e-9);
+        approx(val.pv_fcf_total, 60.0 / 1.1 + 198.0 / 1.21, 1e-9);
+        approx(val.pv_terminal_value, 3_960.0 / 1.21, 1e-9);
 
         assert!(matches!(
             evaluate(&sample(), &Assumptions::uniform(MAX_HORIZON, 1e4, 0.2, 0.2, 15.0)),

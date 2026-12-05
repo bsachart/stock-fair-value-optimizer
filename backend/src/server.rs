@@ -43,7 +43,6 @@ pub struct TickerSummary {
     pub current_price: f64,
     pub fair_value_per_share: Option<f64>,
     pub upside_pct: Option<f64>,
-    pub market_implied_sales_cagr: Option<f64>,
     pub source: String,
     pub updated_at: String,
 }
@@ -189,20 +188,19 @@ async fn list_tickers(State(state): State<AppState>) -> Result<Json<Vec<TickerSu
         let records = store.list_records()?;
         let mut out = Vec::with_capacity(records.len());
         for rec in records {
-            let (fv, upside, cagr, source) = match rec.analysis {
+            let (fv, upside, source) = match rec.analysis {
                 Some(a) => match evaluate(&rec.snapshot.baseline(), &a.input.assumptions) {
                     Ok(v) => (
                         Some(v.fair_value_per_share),
                         Some(v.upside_pct),
-                        v.market_implied_sales_cagr,
                         a.input.source,
                     ),
                     Err(err) => {
                         eprintln!("saved analysis DCF error for {}: {err}", rec.snapshot.ticker);
-                        (None, None, None, a.input.source)
+                        (None, None, a.input.source)
                     }
                 },
-                None => (None, None, None, "snapshot".to_string()),
+                None => (None, None, "snapshot".to_string()),
             };
             out.push(TickerSummary {
                 ticker: rec.snapshot.ticker,
@@ -210,7 +208,6 @@ async fn list_tickers(State(state): State<AppState>) -> Result<Json<Vec<TickerSu
                 current_price: rec.snapshot.current_price,
                 fair_value_per_share: fv,
                 upside_pct: upside,
-                market_implied_sales_cagr: cagr,
                 source,
                 updated_at: rec.updated_at,
             });

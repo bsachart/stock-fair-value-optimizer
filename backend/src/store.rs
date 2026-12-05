@@ -182,8 +182,12 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?;
-        raw.map(|s| serde_json::from_str(&s).map_err(|source| StoreError::Json { ticker: k, source }))
-            .transpose()
+        raw.map(|s| {
+            serde_json::from_str::<CompanySnapshot>(&s)
+                .map(hydrate_snapshot)
+                .map_err(|source| StoreError::Json { ticker: k, source })
+        })
+        .transpose()
     }
 
     pub fn save_analysis(&self, analysis: &TickerAnalysis) -> Result<(), StoreError> {
@@ -256,8 +260,9 @@ impl Store {
 
         let mut out = Vec::with_capacity(raw_rows.len());
         for (ticker, snap_raw, analysis_raw, updated_at) in raw_rows {
-            let snapshot: CompanySnapshot =
-                serde_json::from_str(&snap_raw).map_err(|source| StoreError::Json {
+            let snapshot: CompanySnapshot = serde_json::from_str::<CompanySnapshot>(&snap_raw)
+                .map(hydrate_snapshot)
+                .map_err(|source| StoreError::Json {
                     ticker: ticker.clone(),
                     source,
                 })?;
@@ -281,6 +286,18 @@ impl Store {
 
 fn key(ticker: &str) -> String {
     normalize_ticker(ticker).unwrap_or_else(|_| ticker.trim().to_uppercase().replace('.', "-"))
+}
+
+fn hydrate_snapshot(mut s: CompanySnapshot) -> CompanySnapshot {
+    if s.base_year <= 1900 {
+        s.base_year = s
+            .quarterly_history
+            .last()
+            .map(|q| q.fiscal_year)
+            .or_else(|| s.annual_history.last().map(|a| a.fiscal_year))
+            .unwrap_or_else(|| Utc::now().format("%Y").to_string().parse().unwrap_or(2026));
+    }
+    s
 }
 
 fn round_to(value: f64, decimals: i32) -> f64 {

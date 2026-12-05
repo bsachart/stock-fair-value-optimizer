@@ -15,7 +15,7 @@ use crate::dcf::CompanyBaseline;
 
 const SEC_TICKERS_URL: &str = "https://www.sec.gov/files/company_tickers.json";
 const MAX_HISTORY_YEARS: usize = 5;
-const MAX_HISTORY_QUARTERS: usize = 12;
+const MAX_HISTORY_QUARTERS: usize = 20;
 
 const REVENUE_TAGS: &[&str] = &[
     "RevenueFromContractWithCustomerExcludingAssessedTax",
@@ -462,8 +462,14 @@ pub fn parse_company_facts(
         .or(latest_fcf_m)
         .filter(|_| market_cap_m > 0.0)
         .map(|f| f / market_cap_m);
-    let (cash_m, total_debt_m, net_cash_m, enterprise_value_m, balance_sheet_date) =
-        extract_balance_sheet(facts, market_cap_m);
+    let bs = extract_balance_sheet(facts, market_cap_m);
+    let (cash_m, total_debt_m, net_cash_m, enterprise_value_m, balance_sheet_date) = (
+        bs.cash_m,
+        bs.total_debt_m,
+        bs.net_cash_m,
+        bs.enterprise_value_m,
+        bs.date,
+    );
 
     Ok(CompanySnapshot {
         ticker: ticker.into(),
@@ -962,12 +968,18 @@ fn instant_at_date(
     })
 }
 
+#[derive(Default)]
+struct BalanceSheetTotals {
+    cash_m: Option<f64>,
+    total_debt_m: Option<f64>,
+    net_cash_m: Option<f64>,
+    enterprise_value_m: Option<f64>,
+    date: Option<String>,
+}
+
 /// Extract cash (+ separate short-term marketable securities when combined tag is absent),
 /// total debt, net cash, and Enterprise Value anchored to one consistent balance-sheet date.
-fn extract_balance_sheet(
-    facts: &Value,
-    market_cap_m: f64,
-) -> (Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<String>) {
+fn extract_balance_sheet(facts: &Value, market_cap_m: f64) -> BalanceSheetTotals {
     let cash_latest = latest_instant(facts, ALL_CASH_ANCHOR_TAGS, "USD");
     let lt_latest = latest_instant(facts, LT_DEBT_TAGS, "USD");
     let anchor_date = match (&cash_latest, &lt_latest) {
@@ -977,7 +989,7 @@ fn extract_balance_sheet(
         (None, None) => None,
     };
     let Some(date) = anchor_date else {
-        return (None, None, None, None, None);
+        return BalanceSheetTotals::default();
     };
 
     let cash_raw = if let Some(combined) = instant_at_date(facts, COMBINED_CASH_TAGS, "USD", &date) {
@@ -1030,7 +1042,13 @@ fn extract_balance_sheet(
         (None, None) => (None, None),
     };
 
-    (cash_m, total_debt_m, net_cash_m, ev_m, Some(date))
+    BalanceSheetTotals {
+        cash_m,
+        total_debt_m,
+        net_cash_m,
+        enterprise_value_m: ev_m,
+        date: Some(date),
+    }
 }
 
 fn compute_median_fcf_margin(
@@ -1232,5 +1250,56 @@ mod tests {
         .unwrap();
         assert!((rddt_like.cash_m.unwrap() - 3_033.4).abs() < 1e-6);
         assert!((rddt_like.enterprise_value_m.unwrap() - (20_000.0 - 3_033.4)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn retains_at_most_five_years_of_quarterly_and_annual_history() {
+        let mut rev_items = Vec::new();
+        let mut ni_items = Vec::new();
+        for year in 2019..=2025 {
+            let y = year.to_string();
+            let filed_q1 = format!("{y}-05-01");
+            let filed_q2 = format!("{y}-08-01");
+            let filed_q3 = format!("{y}-11-01");
+            let filed_fy = format!("{}-02-15", year + 1);
+            let entries = [
+                ("10-Q", "Q1", format!("{y}-01-01"), format!("{y}-03-31"), filed_q1, 10e9),
+                ("10-Q", "Q2", format!("{y}-01-01"), format!("{y}-06-30"), filed_q2.clone(), 20e9),
+                ("10-Q", "Q2", format!("{y}-04-01"), format!("{y}-06-30"), filed_q2, 10e9),
+                ("10-Q", "Q3", format!("{y}-01-01"), format!("{y}-09-30"), filed_q3.clone(), 30e9),
+                ("10-Q", "Q3", format!("{y}-07-01"), format!("{y}-09-30"), filed_q3, 10e9),
+                ("10-K", "FY", format!("{y}-01-01"), format!("{y}-12-31"), filed_fy, 40e9),
+            ];
+            for (form, fp, start, end, filed, val) in entries {
+                rev_items.push(json!({ "form": form, "fp": fp, "start": start, "end": end, "filed": filed, "val": val }));
+                ni_items.push(json!({ "form": form, "fp": fp, "start": start, "end": end, "filed": filed, "val": val * 0.2 }));
+            }
+        }
+        let facts = json!({ "facts": { "us-gaap": {
+            "Revenues": { "units": { "USD": rev_items } },
+            "NetIncomeLoss": { "units": { "USD": ni_items } },
+            "WeightedAverageNumberOfDilutedSharesOutstanding": { "units": { "shares": [
+                { "form": "10-K", "start": "2025-01-01", "end": "2025-12-31", "filed": "2026-02-15", "val": 1e9 }
+            ]}}
+        }}});
+
+        let snap = parse_company_facts(
+            "LONG",
+            "Long History Corp",
+            "0000000002",
+            &facts,
+            &usd_quote(50.0),
+            None,
+            None,
+            "".into(),
+        )
+        .unwrap();
+
+        assert_eq!(snap.annual_history.len(), 5);
+        assert_eq!(snap.annual_history.first().unwrap().fiscal_year, 2021);
+        assert_eq!(snap.annual_history.last().unwrap().fiscal_year, 2025);
+        assert_eq!(snap.quarterly_history.len(), 20);
+        assert_eq!(snap.quarterly_history.first().unwrap().label, "FY21 Q1");
+        assert_eq!(snap.quarterly_history.last().unwrap().label, "FY25 Q4");
     }
 }

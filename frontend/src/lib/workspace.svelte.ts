@@ -157,7 +157,6 @@ export function createWorkspaceStore() {
             current_price: ws.snapshot.current_price,
             fair_value_per_share: ws.valuation.fair_value_per_share,
             upside_pct: ws.valuation.upside_pct,
-            market_implied_sales_cagr: ws.valuation.market_implied_sales_cagr,
             source: ws.analysis.source,
             updated_at: ws.analysis.updated_at,
           }

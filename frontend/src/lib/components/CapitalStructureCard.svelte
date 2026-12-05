@@ -6,9 +6,10 @@
   interface Props {
     snapshot: CompanySnapshot;
     valuation: Valuation;
+    embedded?: boolean;
   }
 
-  let { snapshot, valuation }: Props = $props();
+  let { snapshot, valuation, embedded = false }: Props = $props();
 
   const cur = $derived(snapshot.currency);
   const marketCapM = $derived(snapshot.market_cap_m);
@@ -39,7 +40,7 @@
       ? currentEv / snapshot.current_sales_m
       : null
   );
-  const trailingFcf = $derived(snapshot.latest_adj_fcf_m ?? snapshot.latest_fcf_m);
+  const trailingFcf = $derived(snapshot.latest_fcf_m);
   const evFcf = $derived(
     currentEv !== null && currentEv > 0 && trailingFcf !== null && trailingFcf > 0
       ? currentEv / trailingFcf
@@ -50,7 +51,7 @@
   );
 </script>
 
-<div class="card ev-card">
+<div class={embedded ? 'ev-panel' : 'card ev-card'}>
   <div class="card-head">
     <div>
       <h3>Enterprise Value &amp; Debt</h3>
@@ -58,10 +59,11 @@
         EV = Market Cap + Debt &minus; Cash{#if snapshot.balance_sheet_date} &middot; as of {snapshot.balance_sheet_date}{/if}
       </span>
     </div>
-    <span class="ev-badge">EV {formatMoneyM(currentEv, cur)}</span>
+    <span class="ev-meta">EV <strong>{formatMoneyM(currentEv, cur)}</strong></span>
   </div>
 
-  <div class="bars">
+  <div class="ev-grid">
+    <div class="bars">
     <div class="bar-row">
       <div class="bar-meta">
         <span>Market Cap (Current Equity)</span>
@@ -136,56 +138,60 @@
     </div>
   </div>
 
-  <div class="ratios">
-    <div class="ratio">
-      <span>EV / Sales</span>
-      <strong>{formatMultiple(evSales)}</strong>
-    </div>
-    <div class="ratio">
-      <span>EV / Adj. FCF</span>
-      <strong>{formatMultiple(evFcf)}</strong>
-    </div>
-    <div class="ratio">
-      <span>{netCashM !== null && netCashM > 0 ? 'Net Cash' : 'Net Debt'}</span>
-      <strong
-        class={netCashM === null || Math.abs(netCashM) < 0.5
-          ? ''
-          : netCashM > 0
-            ? 'pos-txt'
-            : 'neg-txt'}
-      >
-        {netCashM === null
-          ? 'N/A'
-          : netCashM > 0
-            ? formatMoneyM(netCashM, cur)
-            : formatMoneyM(-netCashM, cur)}
-      </strong>
-    </div>
-    <div class="ratio">
-      <span>Debt / Mkt Cap</span>
-      <strong>{formatPct(debtToMcap, 1)}</strong>
+    <div class="ratios">
+      <div class="ratio">
+        <span>EV / Sales</span>
+        <strong>{formatMultiple(evSales)}</strong>
+      </div>
+      <div class="ratio">
+        <span>EV / FCF</span>
+        <strong>{formatMultiple(evFcf)}</strong>
+      </div>
+      <div class="ratio">
+        <span>{netCashM !== null && netCashM > 0 ? 'Net Cash' : 'Net Debt'}</span>
+        <strong
+          class={netCashM === null || Math.abs(netCashM) < 0.5
+            ? ''
+            : netCashM > 0
+              ? 'pos-txt'
+              : 'neg-txt'}
+        >
+          {netCashM === null
+            ? 'N/A'
+            : netCashM > 0
+              ? formatMoneyM(netCashM, cur)
+              : formatMoneyM(-netCashM, cur)}
+        </strong>
+      </div>
+      <div class="ratio">
+        <span>Debt / Mkt Cap</span>
+        <strong>{formatPct(debtToMcap, 1)}</strong>
+      </div>
     </div>
   </div>
 </div>
 
 <style>
-  .ev-card { display: flex; flex-direction: column; gap: 0.85rem; }
-  .ev-badge {
-    font-size: 0.8rem;
-    font-weight: 600;
-    padding: 0.2rem 0.6rem;
-    border-radius: 999px;
-    background: rgba(129, 140, 248, 0.14);
-    color: #a5b4fc;
+  .ev-card, .ev-panel { display: flex; flex-direction: column; gap: 0.9rem; }
+  .ev-meta {
+    font-size: 0.86rem;
+    color: var(--muted);
     font-variant-numeric: tabular-nums;
   }
-  .bars { display: flex; flex-direction: column; gap: 0.55rem; }
+  .ev-meta strong { color: var(--text); }
+  .ev-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(240px, 1fr);
+    gap: 1.5rem;
+    align-items: start;
+  }
+  .bars { display: flex; flex-direction: column; gap: 0.65rem; }
   .bar-row { display: flex; flex-direction: column; gap: 0.22rem; }
-  .bar-row.highlight { padding-top: 0.45rem; border-top: 1px solid var(--border); }
+  .bar-row.highlight { padding-top: 0.5rem; border-top: 1px solid var(--border); }
   .bar-meta {
     display: flex;
     justify-content: space-between;
-    font-size: 0.82rem;
+    font-size: 0.83rem;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
   }
@@ -201,12 +207,21 @@
   .fill-fair { background: #38bdf8; }
   .ratios {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
-    gap: 0.55rem;
-    padding-top: 0.7rem;
-    border-top: 1px solid var(--border);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
   }
-  .ratio { display: flex; flex-direction: column; gap: 0.12rem; }
-  .ratio span { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
-  .ratio strong { font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+  .ratio {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    padding: 0.75rem 0.85rem;
+    border-radius: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+  .ratio span { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .ratio strong { font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+  @media (max-width: 820px) {
+    .ev-grid { grid-template-columns: 1fr; }
+  }
 </style>

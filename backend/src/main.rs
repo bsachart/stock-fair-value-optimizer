@@ -279,7 +279,7 @@ fn print_snapshot(s: &CompanySnapshot) {
         "{:>8} {:>10} {:>10} {:>8} {:>8} {:>10} {:>8}",
         "Quarter", "Sales", "NetInc", "NPM", "SBC", "AdjFCF", "AdjFCF%"
     );
-    for q in &s.quarterly_history {
+    for q in s.quarterly_history.iter().rev() {
         let sbc = q.sbc_m.map(|v| format!("{v:.0}")).unwrap_or_else(|| "N/A".into());
         let fcf = q.adj_fcf_m.or(q.fcf_m).map(|v| format!("{v:.0}")).unwrap_or_else(|| "N/A".into());
         println!(
@@ -298,10 +298,10 @@ fn print_snapshot(s: &CompanySnapshot) {
 fn print_dcf(ticker: &str, v: &Valuation, g: &SensitivityGrid) {
     println!("=== {ticker} | {}-Year Equity DCF ===", v.horizon);
     println!("Current Price:       {:>10.2}", v.current_price);
-    println!("Fair Value / Share:  {:>10.2}  ({:+.1}%)", v.fair_value_per_share, v.upside_pct * 100.0);
+    println!("Present Value / Sh:  {:>10.2}  ({:+.1}%)", v.fair_value_per_share, v.upside_pct * 100.0);
     println!("Margin of Safety:    {:>10}", fmt_opt_pct(v.margin_of_safety_pct));
-    println!("Implied IRR:         {:>10}  (hurdle {:.1}%)", fmt_opt_pct(v.implied_irr), v.discount_rate * 100.0);
-    println!("Market-Implied CAGR: {:>10}", fmt_opt_pct(v.market_implied_sales_cagr));
+    println!("PV of Adj. FCF:      {:>10.2}  (discount {:.1}%)", v.pv_fcf_total, v.discount_rate * 100.0);
+    println!("PV of Terminal Val:  {:>10.2}  (at {:.1}x P/E)", v.pv_terminal_value, v.exit_multiple);
 
     println!("\n{:>4} {:>12} {:>8} {:>8} {:>8} {:>12} {:>12}", "Yr", "Sales", "Growth", "NPM", "FCF%", "FCF", "PV(FCF)");
     for p in &v.projections {

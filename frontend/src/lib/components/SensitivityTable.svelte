@@ -10,6 +10,7 @@
     activeRowValue?: number;
     activeColValue?: number;
     isUniformRow?: boolean;
+    embedded?: boolean;
   }
 
   let {
@@ -19,6 +20,7 @@
     activeRowValue,
     activeColValue,
     isUniformRow = true,
+    embedded = false,
   }: Props = $props();
 
   const AXIS_META: Record<SensitivityAxis, { label: string; short: string; fmt: (v: number) => string }> = {
@@ -52,16 +54,16 @@
   }
 </script>
 
-<div class="card">
+<div class={embedded ? '' : 'card'}>
   <div class="card-head">
     <div>
-      <h3>Sensitivity: Fair Value / Share</h3>
+      <h3>Sensitivity: Present Value / Share</h3>
       <span class="sub">
         {rowMeta.label} (rows) vs. {colMeta.label} (columns){#if !isUniformRow} &middot; uniform growth override{/if}
       </span>
     </div>
   </div>
-  <div class="table-wrap">
+  <div class="table-wrap-full">
     <table class="num-table">
       <thead>
         <tr>
