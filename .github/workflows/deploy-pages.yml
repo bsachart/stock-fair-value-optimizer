@@ -22,9 +22,6 @@ concurrency:
   group: 'pages'
   cancel-in-progress: false
 
-env:
-  DEFAULT_WATCHLIST: 'RDDT,AAPL,INTC,MSFT,NVDA,GOOGL,META,AMZN'
-
 jobs:
   build-and-deploy:
     environment:
@@ -57,14 +54,16 @@ jobs:
 
       - name: Export watchlist snapshots from SEC EDGAR & Yahoo Finance
         env:
-          SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT || 'StockFairValueOptimizer github.com/bsachart/stock-fair-value-optimizer' }}
+          SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT || 'StockFairValueOptimizer/1.0 (contact@stockfairvalue.app)' }}
         run: |
           TICKERS="${{ github.event.inputs.tickers }}"
-          if [ -z "$TICKERS" ]; then
-            TICKERS="$DEFAULT_WATCHLIST"
+          if [ -n "$TICKERS" ]; then
+            cargo run --release --manifest-path backend/Cargo.toml -- \
+              export-static --tickers "$TICKERS" --out frontend/public/data
+          else
+            cargo run --release --manifest-path backend/Cargo.toml -- \
+              export-static --out frontend/public/data
           fi
-          cargo run --release --manifest-path backend/Cargo.toml -- \
-            export-static --tickers "$TICKERS" --out frontend/public/data
 
       - name: Compile Rust DCF engine to WebAssembly
         run: |

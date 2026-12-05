@@ -1,4 +1,4 @@
-import { api } from './api';
+import { api, baselineOf, isStaticMode } from './api';
 import type { AnalysisInput } from './types/AnalysisInput';
 import type { Assumptions } from './types/Assumptions';
 import type { DriverNotes } from './types/DriverNotes';
@@ -7,18 +7,22 @@ import type { TickerSummary } from './types/TickerSummary';
 import type { TickerWorkspace } from './types/TickerWorkspace';
 import type { Valuation } from './types/Valuation';
 
-export interface SliderBounds {
-  growthMin: number;
-  growthMax: number;
-  npmMin: number;
-  npmMax: number;
-  fcfMin: number;
-  fcfMax: number;
-  peMin: number;
-  peMax: number;
-  discountMin: number;
-  discountMax: number;
-}
+export type RateField = 'sales_growth' | 'net_profit_margin' | 'fcf_margin';
+export type SliderKey = RateField | 'exit_multiple' | 'discount_rate';
+type SliderBounds = Record<SliderKey, [number, number]>;
+
+const DEFAULT_SLIDER_BOUNDS: SliderBounds = {
+  sales_growth: [-15, 40],
+  net_profit_margin: [-25, 55],
+  fcf_margin: [-25, 55],
+  exit_multiple: [5, 45],
+  discount_rate: [4, 25],
+};
+
+const SAVE_DEBOUNCE_MS = 160;
+const STATIC_SAVE_DEBOUNCE_MS = 30;
+const PREVIEW_DEBOUNCE_MS = 50;
+const NOTES_DEBOUNCE_MS = 600;
 
 export function avgOf(a: Assumptions, pick: (y: Assumptions['years'][number]) => number): number {
   if (a.years.length === 0) return 0;
@@ -34,35 +38,30 @@ export function isUniformField(
   return a.years.every((y) => Math.abs(pick(y) - first) < 1e-9);
 }
 
-export function hasAnyDriverNotes(input: AnalysisInput): boolean {
+function hasAnyDriverNotes(input: AnalysisInput): boolean {
   return [input.sales_growth_notes, input.npm_notes, input.exit_multiple_notes].some(
     (c) => c.tailwinds.length > 0 || c.headwinds.length > 0 || c.rationale.trim() !== ''
   );
 }
 
 function computeSliderBounds(a: Assumptions): SliderBounds {
-  const g = avgOf(a, (y) => y.sales_growth) * 100;
-  const npm = avgOf(a, (y) => y.net_profit_margin) * 100;
-  const fcf = avgOf(a, (y) => y.fcf_margin) * 100;
-  const pe = a.exit_multiple;
-  const dr = a.discount_rate * 100;
+  const fit = (key: SliderKey, val: number, padLow: number, padHigh: number, floor?: number): [number, number] => {
+    const [dMin, dMax] = DEFAULT_SLIDER_BOUNDS[key];
+    const lo = Math.min(dMin, Math.floor(val - padLow));
+    return [floor !== undefined ? Math.max(floor, lo) : lo, Math.max(dMax, Math.ceil(val + padHigh))];
+  };
   return {
-    growthMin: Math.min(-15, Math.floor(g - 5)),
-    growthMax: Math.max(40, Math.ceil(g + 5)),
-    npmMin: Math.min(-25, Math.floor(npm - 5)),
-    npmMax: Math.max(55, Math.ceil(npm + 5)),
-    fcfMin: Math.min(-25, Math.floor(fcf - 5)),
-    fcfMax: Math.max(55, Math.ceil(fcf + 5)),
-    peMin: Math.min(5, Math.floor(pe)),
-    peMax: Math.max(45, Math.ceil(pe + 5)),
-    discountMin: Math.min(4, Math.floor(dr - 2)),
-    discountMax: Math.max(25, Math.ceil(dr + 5)),
+    sales_growth: fit('sales_growth', avgOf(a, (y) => y.sales_growth) * 100, 5, 5),
+    net_profit_margin: fit('net_profit_margin', avgOf(a, (y) => y.net_profit_margin) * 100, 5, 5),
+    fcf_margin: fit('fcf_margin', avgOf(a, (y) => y.fcf_margin) * 100, 5, 5),
+    exit_multiple: fit('exit_multiple', a.exit_multiple, 0, 5, 0),
+    discount_rate: fit('discount_rate', a.discount_rate * 100, 2, 5),
   };
 }
 
 /**
- * Deep state controller owning ticker loading, single-flight serialized auto-save,
- * and live preview evaluation without out-of-order SQLite overwrites.
+ * Deep state controller owning ticker loading, assumption validation,
+ * single-flight serialized auto-save, and live valuation updates.
  */
 export function createWorkspaceStore() {
   let tickers = $state<TickerSummary[]>([]);
@@ -70,18 +69,8 @@ export function createWorkspaceStore() {
   let valuation = $state<Valuation | null>(null);
   let sensitivity = $state<SensitivityGrid | null>(null);
   let draft = $state<AnalysisInput | null>(null);
-  let sliderBounds = $state<SliderBounds>({
-    growthMin: -15,
-    growthMax: 40,
-    npmMin: -25,
-    npmMax: 55,
-    fcfMin: -25,
-    fcfMax: 55,
-    peMin: 5,
-    peMax: 45,
-    discountMin: 4,
-    discountMax: 25,
-  });
+  let sliderBounds = $state<SliderBounds>(structuredClone(DEFAULT_SLIDER_BOUNDS));
+  let hydrationSeq = $state(0);
 
   let fetching = $state(false);
   let loadingTicker = $state<string | null>(null);
@@ -90,18 +79,16 @@ export function createWorkspaceStore() {
   let errorMsg = $state<string | null>(null);
   let showDrivers = $state(false);
 
-  // Separate controllers for navigation loads vs live DCF previews.
   let loadController: AbortController | null = null;
   let listController: AbortController | null = null;
   let previewController: AbortController | null = null;
   let workspaceSeq = 0;
   let previewSeq = 0;
 
-  // Single-flight serialized save queue (never aborts an in-flight PUT, preventing out-of-order writes).
+  // Single-flight serialized save queue: never aborts an in-flight write, preventing out-of-order overwrites.
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let previewTimer: ReturnType<typeof setTimeout> | null = null;
   let saveInFlight = false;
-  let saveQueued = false;
   let pendingSnapshot: { ticker: string; payload: AnalysisInput } | null = null;
 
   function clearTimers() {
@@ -122,6 +109,17 @@ export function createWorkspaceStore() {
     previewController?.abort();
   }
 
+  function expandBound(key: SliderKey, val: number) {
+    const [lo, hi] = sliderBounds[key];
+    const floor = key === 'exit_multiple' ? 0 : undefined;
+    const nextLo = val < lo ? Math.floor(val - 5) : lo;
+    const clampedLo = floor !== undefined ? Math.max(floor, nextLo) : nextLo;
+    const nextHi = val > hi ? Math.ceil(val + 5) : hi;
+    if (clampedLo !== lo || nextHi !== hi) {
+      sliderBounds = { ...sliderBounds, [key]: [clampedLo, nextHi] };
+    }
+  }
+
   function hydrate(ws: TickerWorkspace) {
     previewSeq++;
     previewController?.abort();
@@ -130,20 +128,12 @@ export function createWorkspaceStore() {
     workspace = ws;
     valuation = ws.valuation;
     sensitivity = ws.sensitivity;
-    const nextDraft: AnalysisInput = {
-      source: ws.analysis.source,
-      assumptions: structuredClone(ws.analysis.assumptions),
-      prefilled_assumptions: ws.analysis.prefilled_assumptions
-        ? structuredClone(ws.analysis.prefilled_assumptions)
-        : null,
-      sales_growth_notes: structuredClone(ws.analysis.sales_growth_notes),
-      npm_notes: structuredClone(ws.analysis.npm_notes),
-      exit_multiple_notes: structuredClone(ws.analysis.exit_multiple_notes),
-      market_pricing_summary: ws.analysis.market_pricing_summary,
-    };
-    draft = nextDraft;
-    sliderBounds = computeSliderBounds(ws.analysis.assumptions);
-    showDrivers = hasAnyDriverNotes(nextDraft);
+
+    const { ticker: _t, updated_at: _u, ...analysisInput } = structuredClone(ws.analysis);
+    draft = analysisInput;
+    sliderBounds = computeSliderBounds(analysisInput.assumptions);
+    showDrivers = hasAnyDriverNotes(analysisInput);
+    hydrationSeq++;
     saveState = 'saved';
     errorMsg = null;
   }
@@ -181,18 +171,20 @@ export function createWorkspaceStore() {
     }
   }
 
-  /** Flush any pending edits for the outgoing ticker without cancelling in-flight PUTs. */
+  function enqueueSave() {
+    if (!workspace || !draft) return;
+    pendingSnapshot = {
+      ticker: workspace.snapshot.ticker,
+      payload: { ...$state.snapshot(draft), source: 'human' },
+    };
+    void drainSaveQueue();
+  }
+
   function flushOutgoingSave() {
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
-      if (workspace && draft) {
-        pendingSnapshot = {
-          ticker: workspace.snapshot.ticker,
-          payload: { ...$state.snapshot(draft), source: 'human' },
-        };
-        void drainSaveQueue();
-      }
+      enqueueSave();
     }
   }
 
@@ -247,7 +239,6 @@ export function createWorkspaceStore() {
     if (isActive) {
       clearTimers();
       pendingSnapshot = null;
-      saveQueued = false;
       loadController?.abort();
     }
     const seq = isActive ? ++workspaceSeq : workspaceSeq;
@@ -270,10 +261,9 @@ export function createWorkspaceStore() {
     }
   }
 
-  /** Fast stateless preview for responsive slider drags while debouncing SQLite writes. */
   function schedulePreview() {
     if (previewTimer) clearTimeout(previewTimer);
-    previewTimer = setTimeout(runPreview, 50);
+    previewTimer = setTimeout(runPreview, PREVIEW_DEBOUNCE_MS);
   }
 
   async function runPreview() {
@@ -284,14 +274,11 @@ export function createWorkspaceStore() {
     const controller = new AbortController();
     previewController = controller;
 
-    const baseline = {
-      current_sales: workspace.snapshot.current_sales_m,
-      diluted_shares: workspace.snapshot.diluted_shares_m,
-      current_price: workspace.snapshot.current_price,
-    };
-    const assumptions = $state.snapshot(draft.assumptions);
     try {
-      const res = await api.evaluateDcf({ baseline, assumptions }, controller.signal);
+      const res = await api.evaluateDcf(
+        { baseline: baselineOf(workspace.snapshot), assumptions: $state.snapshot(draft.assumptions) },
+        controller.signal
+      );
       if (seq === previewSeq && workspace?.snapshot.ticker === activeTicker) {
         valuation = res.valuation;
         sensitivity = res.sensitivity;
@@ -304,40 +291,33 @@ export function createWorkspaceStore() {
     }
   }
 
-  function scheduleSave(delayMs = 180, runFastPreview = true) {
+  function scheduleSave(delayMs = SAVE_DEBOUNCE_MS, runFastPreview = true) {
     if (!workspace || !draft) return;
     saveState = 'saving';
-    if (runFastPreview) schedulePreview();
+    // In static mode, updateAnalysis runs WASM + localStorage directly (~1ms), so skip duplicate preview pass.
+    if (runFastPreview && !isStaticMode) {
+      schedulePreview();
+    }
+    const effectiveDelay = isStaticMode && runFastPreview ? STATIC_SAVE_DEBOUNCE_MS : delayMs;
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       saveTimer = null;
-      if (!workspace || !draft) return;
-      pendingSnapshot = {
-        ticker: workspace.snapshot.ticker,
-        payload: { ...$state.snapshot(draft), source: 'human' },
-      };
-      void drainSaveQueue();
-    }, delayMs);
+      enqueueSave();
+    }, effectiveDelay);
   }
 
   async function drainSaveQueue() {
-    if (saveInFlight) {
-      saveQueued = true;
-      return;
-    }
+    if (saveInFlight || !pendingSnapshot) return;
     const job = pendingSnapshot;
-    if (!job) return;
     pendingSnapshot = null;
     saveInFlight = true;
-    saveQueued = false;
 
     try {
       const ws = await api.updateAnalysis(job.ticker, job.payload);
       updateChip(ws);
-      // Only update active view if the user is still on the same ticker and no newer edit is queued.
       if (workspace?.snapshot.ticker === job.ticker) {
         workspace = { ...workspace, analysis: ws.analysis };
-        if (!pendingSnapshot && !saveQueued && !saveTimer) {
+        if (!pendingSnapshot && !saveTimer) {
           valuation = ws.valuation;
           sensitivity = ws.sensitivity;
           if (draft) draft.source = ws.analysis.source;
@@ -352,68 +332,83 @@ export function createWorkspaceStore() {
       }
     } finally {
       saveInFlight = false;
-      if (saveQueued || pendingSnapshot) {
-        void drainSaveQueue();
-      }
+      if (pendingSnapshot) void drainSaveQueue();
     }
   }
 
   function retrySave() {
     if (!workspace || !draft) return;
     saveState = 'saving';
-    pendingSnapshot = {
-      ticker: workspace.snapshot.ticker,
-      payload: { ...$state.snapshot(draft), source: 'human' },
-    };
-    void drainSaveQueue();
+    enqueueSave();
   }
 
-  function setHorizon(nextN: number) {
-    if (!draft || !Number.isFinite(nextN)) return;
+  function setHorizon(nextN: number): boolean {
+    if (!draft || !Number.isFinite(nextN)) return false;
     const clamped = Math.max(1, Math.min(15, Math.round(nextN)));
     const years = draft.assumptions.years;
+    if (clamped === years.length) return true;
     const last = years[years.length - 1] ?? {
-      sales_growth: 0.08,
+      sales_growth: 0.0,
       net_profit_margin: 0.2,
-      fcf_margin: 0.15,
+      fcf_margin: 0.05,
     };
     if (clamped > years.length) {
       while (years.length < clamped) years.push({ ...last });
     } else {
       years.length = clamped;
     }
-    scheduleSave(150, true);
+    scheduleSave();
+    return true;
   }
 
-  function setDiscountRate(pct: number) {
-    if (!draft || !Number.isFinite(pct) || pct <= -100) return;
+  function setDiscountRate(pct: number, typed = false): boolean {
+    if (!draft || !Number.isFinite(pct) || pct <= -100) return false;
     draft.assumptions.discount_rate = pct / 100;
-    scheduleSave(150, true);
+    if (typed) expandBound('discount_rate', pct);
+    scheduleSave();
+    return true;
   }
 
-  function setExitMultiple(mult: number) {
-    if (!draft || !Number.isFinite(mult) || mult < 0) return;
+  function setExitMultiple(mult: number, typed = false): boolean {
+    if (!draft || !Number.isFinite(mult) || mult < 0) return false;
     draft.assumptions.exit_multiple = mult;
-    scheduleSave(180, true);
+    if (typed) expandBound('exit_multiple', mult);
+    scheduleSave();
+    return true;
   }
 
-  function setAllYears(field: 'sales_growth' | 'net_profit_margin' | 'fcf_margin', pct: number) {
-    if (!draft || !Number.isFinite(pct)) return;
-    if (field === 'sales_growth' && pct <= -100) return;
+  function setAllYears(field: RateField, pct: number, typed = false): boolean {
+    if (!draft || !Number.isFinite(pct) || (field === 'sales_growth' && pct <= -100)) return false;
     const rate = pct / 100;
     for (const yr of draft.assumptions.years) yr[field] = rate;
-    scheduleSave(180, true);
+    if (typed) expandBound(field, pct);
+    scheduleSave();
+    return true;
   }
 
-  function setSingleYear(
-    index: number,
-    field: 'sales_growth' | 'net_profit_margin' | 'fcf_margin',
-    pct: number
-  ) {
-    if (!draft || !Number.isFinite(pct) || index < 0 || index >= draft.assumptions.years.length) return;
-    if (field === 'sales_growth' && pct <= -100) return;
+  function setSingleYear(index: number, field: RateField, pct: number): boolean {
+    if (
+      !draft ||
+      !Number.isFinite(pct) ||
+      index < 0 ||
+      index >= draft.assumptions.years.length ||
+      (field === 'sales_growth' && pct <= -100)
+    ) {
+      return false;
+    }
     draft.assumptions.years[index][field] = pct / 100;
-    scheduleSave(150, true);
+    scheduleSave();
+    return true;
+  }
+
+  function flattenAllYears() {
+    if (!draft || draft.assumptions.years.length <= 1) return;
+    const fields: RateField[] = ['sales_growth', 'net_profit_margin', 'fcf_margin'];
+    for (const field of fields) {
+      const avg = Number(avgOf(draft.assumptions, (y) => y[field]).toFixed(4));
+      for (const yr of draft.assumptions.years) yr[field] = avg;
+    }
+    scheduleSave();
   }
 
   function setDriverNotes(
@@ -422,8 +417,7 @@ export function createWorkspaceStore() {
   ) {
     if (!draft) return;
     draft[key] = notes;
-    // Debounce prose saves slightly longer and skip unnecessary DCF preview.
-    scheduleSave(600, false);
+    scheduleSave(NOTES_DEBOUNCE_MS, false);
   }
 
   function resetToPrefill() {
@@ -431,7 +425,7 @@ export function createWorkspaceStore() {
     const prefilled = $state.snapshot(draft.prefilled_assumptions);
     draft.assumptions = prefilled;
     sliderBounds = computeSliderBounds(prefilled);
-    scheduleSave(80, true);
+    scheduleSave(STATIC_SAVE_DEBOUNCE_MS, true);
   }
 
   return {
@@ -441,6 +435,7 @@ export function createWorkspaceStore() {
     get sensitivity() { return sensitivity; },
     get draft() { return draft; },
     get sliderBounds() { return sliderBounds; },
+    get hydrationSeq() { return hydrationSeq; },
     get fetching() { return fetching; },
     get loadingTicker() { return loadingTicker; },
     get deletingTickers() { return deletingTickers; },
@@ -458,8 +453,11 @@ export function createWorkspaceStore() {
     setExitMultiple,
     setAllYears,
     setSingleYear,
+    flattenAllYears,
     setDriverNotes,
     resetToPrefill,
     destroy,
   };
 }
+
+export type WorkspaceStore = ReturnType<typeof createWorkspaceStore>;

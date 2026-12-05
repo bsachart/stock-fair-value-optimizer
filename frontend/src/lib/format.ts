@@ -16,13 +16,6 @@ export function formatMoneyM(millions: number | null, currency = 'USD'): string 
   return `${sign}${sym}${abs.toFixed(0)}M`;
 }
 
-export function formatPrice(price: number | null, currency = 'USD'): string {
-  if (price === null || !Number.isFinite(price)) return 'N/A';
-  const abs = Math.abs(price);
-  const sign = price < 0 && abs >= 0.005 ? '-' : '';
-  return `${sign}${currencySymbol(currency)}${abs.toFixed(2)}`;
-}
-
 export function formatPct(rate: number | null, digits = 1, signed = false): string {
   if (rate === null || !Number.isFinite(rate)) return 'N/A';
   const rawPct = rate * 100;

@@ -1,40 +1,24 @@
 <script lang="ts">
   import { formatMoneyM, formatMultiple, formatPct } from '../format';
-  import type { SensitivityAxis } from '../types/SensitivityAxis';
   import type { SensitivityGrid } from '../types/SensitivityGrid';
 
   interface Props {
     grid: SensitivityGrid;
-    dilutedSharesM: number;
     marketCapM: number;
     currency?: string;
-    activeRowValue?: number;
-    activeColValue?: number;
-    isUniformRow?: boolean;
-    embedded?: boolean;
+    activeGrowth?: number;
+    activeMultiple?: number;
+    isUniformGrowth?: boolean;
   }
 
   let {
     grid,
-    dilutedSharesM,
     marketCapM,
     currency = 'USD',
-    activeRowValue,
-    activeColValue,
-    isUniformRow = true,
-    embedded = false,
+    activeGrowth,
+    activeMultiple,
+    isUniformGrowth = true,
   }: Props = $props();
-
-  const AXIS_META: Record<SensitivityAxis, { label: string; short: string; fmt: (v: number) => string }> = {
-    sales_growth: { label: 'Sales Growth', short: 'Growth', fmt: (v) => formatPct(v, 1) },
-    net_profit_margin: { label: 'Net Profit Margin', short: 'NPM', fmt: (v) => formatPct(v, 1) },
-    fcf_margin: { label: 'FCF Margin', short: 'FCF%', fmt: (v) => formatPct(v, 1) },
-    exit_multiple: { label: 'Exit P/E', short: 'P/E', fmt: (v) => formatMultiple(v) },
-    discount_rate: { label: 'Discount Rate', short: 'Rate', fmt: (v) => formatPct(v, 1) },
-  };
-
-  const rowMeta = $derived(AXIS_META[grid.row_axis]);
-  const colMeta = $derived(AXIS_META[grid.col_axis]);
 
   function isMatch(val: number, active: number | undefined): boolean {
     return active !== undefined && Math.abs(val - active) <= 1e-4;
@@ -56,12 +40,12 @@
   }
 </script>
 
-<div class={embedded ? '' : 'card'}>
+<div class="card">
   <div class="card-head">
     <div>
       <h3>Sensitivity: Present Equity Value</h3>
       <span class="sub">
-        {rowMeta.label} (rows) vs. {colMeta.label} (columns){#if !isUniformRow} &middot; uniform growth override{/if}
+        Sales Growth (rows) vs. Exit P/E (columns){#if !isUniformGrowth} &middot; uniform growth override{/if}
       </span>
     </div>
   </div>
@@ -69,20 +53,21 @@
     <table class="num-table">
       <thead>
         <tr>
-          <th>{rowMeta.short} \ {colMeta.short}</th>
-          {#each grid.col_values as col}
-            <th>{colMeta.fmt(col)}</th>
+          <th>Growth \ P/E</th>
+          {#each grid.multiple_values as mult}
+            <th>{formatMultiple(mult)}</th>
           {/each}
         </tr>
       </thead>
       <tbody>
-        {#each grid.row_values as rowVal, r}
+        {#each grid.growth_values as growth, r}
           <tr>
-            <td class="row-label">{rowMeta.fmt(rowVal)}</td>
-            {#each grid.fair_values[r] as val, c}
-              {@const equityM = val * dilutedSharesM}
+            <td class="row-label">{formatPct(growth, 1)}</td>
+            {#each grid.fair_equity_values[r] as equityM, c}
               {@const isActive =
-                isUniformRow && isMatch(rowVal, activeRowValue) && isMatch(grid.col_values[c], activeColValue)}
+                isUniformGrowth &&
+                isMatch(growth, activeGrowth) &&
+                isMatch(grid.multiple_values[c], activeMultiple)}
               <td class={`cell ${cellTone(equityM)} ${isActive ? 'center' : ''}`}>
                 <div class="fv">{formatMoneyM(equityM, currency)}</div>
                 <div class="pct">{upsideLabel(equityM)}</div>
@@ -96,7 +81,6 @@
 </div>
 
 <style>
-  .sub { font-size: 0.78rem; color: var(--muted); }
   .row-label { font-weight: 600; color: var(--muted); }
   .cell { text-align: right; border-radius: 4px; padding: 0.45rem 0.55rem; }
   .cell.center { outline: 2px solid #e2e8f0; outline-offset: -2px; }

@@ -6,10 +6,9 @@
   interface Props {
     snapshot: CompanySnapshot;
     valuation: Valuation;
-    baseYear: number;
   }
 
-  let { snapshot, valuation, baseYear }: Props = $props();
+  let { snapshot, valuation }: Props = $props();
 
   interface BarPoint {
     label: string;
@@ -33,7 +32,7 @@
       projected: false,
     }));
     const lastHistYear = snapshot.annual_history.at(-1)?.fiscal_year ?? 0;
-    if (snapshot.baseline_period === 'TTM' && lastHistYear < baseYear) {
+    if (snapshot.baseline_period === 'TTM' && lastHistYear < snapshot.base_year) {
       hist.push({
         label: 'TTM',
         sales: snapshot.current_sales_m,
@@ -42,7 +41,7 @@
       });
     }
     const proj = valuation.projections.map((p) => ({
-      label: String(baseYear + p.year),
+      label: String(snapshot.base_year + p.year),
       sales: p.sales,
       fcf: p.fcf,
       projected: true,

@@ -11,7 +11,7 @@ use fairvalue::dcf::{
     Valuation, YearAssumption, default_sensitivity, evaluate,
 };
 use fairvalue::edgar::{CompanySnapshot, fetch_snapshot, normalize_ticker};
-use fairvalue::server::{AppState, TickerSummary, build_router, validate_workspace};
+use fairvalue::server::{AppState, build_router, validate_workspace};
 use fairvalue::store::{AnalysisInput, Store, TickerAnalysis};
 
 const DEFAULT_DB: &str = "data/fairvalue.db";
@@ -280,15 +280,7 @@ async fn run_export_static(
     for ws in &workspaces {
         let ticker_file = tickers_dir.join(format!("{}.json", ws.snapshot.ticker));
         std::fs::write(&ticker_file, serde_json::to_string(ws)?)?;
-        summaries.push(TickerSummary {
-            ticker: ws.snapshot.ticker.clone(),
-            company_name: ws.snapshot.company_name.clone(),
-            current_price: ws.snapshot.current_price,
-            fair_value_per_share: Some(ws.valuation.fair_value_per_share),
-            upside_pct: Some(ws.valuation.upside_pct),
-            source: ws.analysis.input.source.clone(),
-            updated_at: ws.analysis.updated_at.clone(),
-        });
+        summaries.push(ws.summary());
     }
 
     std::fs::write(out_dir.join("index.json"), serde_json::to_string_pretty(&summaries)?)?;
@@ -359,42 +351,40 @@ fn print_snapshot(s: &CompanySnapshot) {
         s.cash_m.map(|v| format!("${v:.0}M")).unwrap_or_else(|| "N/A".into()),
     );
     println!(
-        "Sales ({}): ${:.0}M | NPM: {:.1}% | SBC: {} | Adj. FCF Margin: {} | Adj. FCF Yield: {} | P/E: {}",
+        "Sales ({}): ${:.0}M | NPM: {:.1}% | FCF Margin: {} | P/E: {}",
         s.baseline_period,
         s.current_sales_m,
         s.latest_npm * 100.0,
-        s.latest_sbc_m.map(|v| format!("${v:.0}M")).unwrap_or_else(|| "N/A".into()),
-        fmt_opt_pct(s.latest_adj_fcf_margin.or(s.latest_fcf_margin)),
-        fmt_opt_pct(s.trailing_adj_fcf_yield),
+        fmt_opt_pct(s.latest_fcf_margin),
         s.current_pe.map(|p| format!("{p:.1}x")).unwrap_or_else(|| "N/A".into())
     );
     println!("\nQuarterly History ($M):");
     println!(
-        "{:>8} {:>10} {:>10} {:>8} {:>8} {:>10} {:>8}",
-        "Quarter", "Sales", "NetInc", "NPM", "SBC", "AdjFCF", "AdjFCF%"
+        "{:>8} {:>10} {:>10} {:>8} {:>10} {:>8}",
+        "Quarter", "Sales", "NetInc", "NPM", "FCF", "FCF%"
     );
     for q in s.quarterly_history.iter().rev() {
-        let sbc = q.sbc_m.map(|v| format!("{v:.0}")).unwrap_or_else(|| "N/A".into());
-        let fcf = q.adj_fcf_m.or(q.fcf_m).map(|v| format!("{v:.0}")).unwrap_or_else(|| "N/A".into());
+        let fcf = q.fcf_m.map(|v| format!("{v:.0}")).unwrap_or_else(|| "N/A".into());
         println!(
-            "{:>8} {:>10.0} {:>10.0} {:>7.1}% {:>8} {:>10} {:>8}",
+            "{:>8} {:>10.0} {:>10.0} {:>7.1}% {:>10} {:>8}",
             q.label,
             q.sales_m,
             q.net_income_m,
             q.net_profit_margin * 100.0,
-            sbc,
             fcf,
-            fmt_opt_pct(q.adj_fcf_margin.or(q.fcf_margin))
+            fmt_opt_pct(q.fcf_margin)
         );
     }
 }
 
 fn print_dcf(ticker: &str, v: &Valuation, g: &SensitivityGrid) {
     println!("=== {ticker} | {}-Year Equity DCF ===", v.horizon);
-    println!("Current Price:       {:>10.2}", v.current_price);
-    println!("Present Value / Sh:  {:>10.2}  ({:+.1}%)", v.fair_value_per_share, v.upside_pct * 100.0);
-    println!("Margin of Safety:    {:>10}", fmt_opt_pct(v.margin_of_safety_pct));
-    println!("PV of Adj. FCF:      {:>10.2}  (discount {:.1}%)", v.pv_fcf_total, v.discount_rate * 100.0);
+    println!(
+        "Present Equity Val:  {:>10.2}  ({:+.1}% vs market cap)",
+        v.fair_equity_value,
+        v.upside_pct * 100.0
+    );
+    println!("PV of FCF:           {:>10.2}  (discount {:.1}%)", v.pv_fcf_total, v.discount_rate * 100.0);
     println!("PV of Terminal Val:  {:>10.2}  (at {:.1}x P/E)", v.pv_terminal_value, v.exit_multiple);
 
     println!("\n{:>4} {:>12} {:>8} {:>8} {:>8} {:>12} {:>12}", "Yr", "Sales", "Growth", "NPM", "FCF%", "FCF", "PV(FCF)");
@@ -404,15 +394,15 @@ fn print_dcf(ticker: &str, v: &Valuation, g: &SensitivityGrid) {
             p.year, p.sales, p.sales_growth * 100.0, p.net_profit_margin * 100.0, p.fcf_margin * 100.0, p.fcf, p.pv_fcf
         );
     }
-    println!("\nSensitivity (Sales Growth rows x Exit P/E cols):");
+    println!("\nSensitivity: Present Equity Value (Sales Growth rows x Exit P/E cols):");
     print!("{:>10}", "Growth\\PE");
-    for col in &g.col_values {
+    for col in &g.multiple_values {
         print!(" {:>9.1}x", col);
     }
     println!();
-    for (r, rv) in g.row_values.iter().enumerate() {
+    for (r, rv) in g.growth_values.iter().enumerate() {
         print!("{:>9.1}%", rv * 100.0);
-        for cell in &g.fair_values[r] {
+        for cell in &g.fair_equity_values[r] {
             print!(" {:>10.2}", cell);
         }
         println!();

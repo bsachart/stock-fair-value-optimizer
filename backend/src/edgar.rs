@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use chrono::{NaiveDate, Utc};
+use chrono::{Datelike, NaiveDate, Utc};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,10 +33,6 @@ const CAPEX_TAGS: &[&str] = &[
     "PaymentsToAcquirePropertyPlantAndEquipment",
     "PaymentsToAcquireProductiveAssets",
     "PaymentsToAcquirePropertyPlantAndEquipmentAndIntangibleAssets",
-];
-const SBC_TAGS: &[&str] = &[
-    "ShareBasedCompensation",
-    "AllocatedShareBasedCompensationExpense",
 ];
 const DILUTED_SHARES_TAGS: &[&str] = &[
     "WeightedAverageNumberOfDilutedSharesOutstanding",
@@ -86,13 +82,8 @@ pub struct AnnualFinancials {
     pub net_profit_margin: f64,
     pub operating_cash_flow_m: Option<f64>,
     pub capex_m: Option<f64>,
-    pub sbc_m: Option<f64>,
     pub fcf_m: Option<f64>,
-    /// SBC-adjusted Free Cash Flow (`OCF - CapEx - SBC`).
-    pub adj_fcf_m: Option<f64>,
     pub fcf_margin: Option<f64>,
-    pub adj_fcf_margin: Option<f64>,
-    pub diluted_shares_m: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -100,7 +91,6 @@ pub struct AnnualFinancials {
 pub struct QuarterlyFinancials {
     pub label: String,
     pub fiscal_year: i32,
-    pub quarter: u8,
     pub period_start: String,
     pub period_end: String,
     pub sales_m: f64,
@@ -108,12 +98,8 @@ pub struct QuarterlyFinancials {
     pub net_profit_margin: f64,
     pub operating_cash_flow_m: Option<f64>,
     pub capex_m: Option<f64>,
-    pub sbc_m: Option<f64>,
     pub fcf_m: Option<f64>,
-    /// SBC-adjusted Free Cash Flow (`OCF - CapEx - SBC`).
-    pub adj_fcf_m: Option<f64>,
     pub fcf_margin: Option<f64>,
-    pub adj_fcf_margin: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -142,14 +128,8 @@ pub struct CompanySnapshot {
     pub current_sales_m: f64,
     pub latest_net_income_m: f64,
     pub latest_npm: f64,
-    pub latest_sbc_m: Option<f64>,
     pub latest_fcf_m: Option<f64>,
-    pub latest_adj_fcf_m: Option<f64>,
     pub latest_fcf_margin: Option<f64>,
-    pub latest_adj_fcf_margin: Option<f64>,
-    /// Trailing SBC-adjusted FCF divided by current market cap.
-    pub trailing_adj_fcf_yield: Option<f64>,
-    pub median_fcf_margin: f64,
     pub historical_sales_cagr: Option<f64>,
     pub current_pe: Option<f64>,
     pub cash_m: Option<f64>,
@@ -401,45 +381,33 @@ pub fn parse_company_facts(
     let ocf_facts = collect_duration_facts(facts, OCF_TAGS, "USD", false);
     // Normalize CapEx outflows to positive magnitudes before YTD differencing.
     let capex_facts = collect_duration_facts(facts, CAPEX_TAGS, "USD", true);
-    let sbc_facts = collect_duration_facts(facts, SBC_TAGS, "USD", false);
     let shares_facts = collect_duration_facts(facts, DILUTED_SHARES_TAGS, "shares", false);
 
-    let annual_history = build_annual_history(
-        &rev_facts,
-        &ni_facts,
-        &ocf_facts,
-        &capex_facts,
-        &sbc_facts,
-        &shares_facts,
-    );
-    let quarterly_history =
-        build_quarterly_history(&rev_facts, &ni_facts, &ocf_facts, &capex_facts, &sbc_facts);
+    let annual_history = build_annual_history(&rev_facts, &ni_facts, &ocf_facts, &capex_facts);
+    let quarterly_history = build_quarterly_history(&rev_facts, &ni_facts, &ocf_facts, &capex_facts);
 
-    let (baseline_period, base_year, current_sales_m, latest_net_income_m, latest_sbc_m, latest_fcf_m, latest_adj_fcf_m) =
-        match (compute_ttm(&quarterly_history), annual_history.last()) {
-            (Some(ttm), _) => ttm,
-            (None, Some(fy)) => (
-                "FY".to_string(),
-                fy.fiscal_year,
-                fy.sales_m,
-                fy.net_income_m,
-                fy.sbc_m,
-                fy.fcf_m,
-                fy.adj_fcf_m,
-            ),
-            (None, None) => {
-                return Err(EdgarError::MissingData {
-                    ticker: ticker.into(),
-                    detail: "no usable annual 10-K or contiguous 4-quarter TTM records".into(),
-                });
-            }
-        };
+    let base = match (compute_ttm(&quarterly_history), annual_history.last()) {
+        (Some(ttm), _) => ttm,
+        (None, Some(fy)) => PeriodBaseline {
+            period: "FY".to_string(),
+            base_year: fy.fiscal_year,
+            sales_m: fy.sales_m,
+            net_income_m: fy.net_income_m,
+            fcf_m: fy.fcf_m,
+        },
+        (None, None) => {
+            return Err(EdgarError::MissingData {
+                ticker: ticker.into(),
+                detail: "no usable annual 10-K or contiguous 4-quarter TTM records".into(),
+            });
+        }
+    };
 
     // Prefer latest weighted-average diluted shares (quarterly or annual) over cover-page basic shares
     // so multi-class issuers (GOOGL, META, BRK-B) do not collapse to one share class.
     let diluted_shares_m = latest_diluted_shares(&shares_facts)
         .or_else(|| {
-            latest_instant(facts, INSTANT_SHARES_TAGS, "shares")
+            pick_instant(facts, INSTANT_SHARES_TAGS, "shares", None)
                 .filter(|i| i.val > 0.0)
                 .map(|i| i.val / 1e6)
         })
@@ -448,28 +416,10 @@ pub fn parse_company_facts(
             detail: "diluted share count missing".into(),
         })?;
 
-    let latest_npm = latest_net_income_m / current_sales_m;
-    let latest_fcf_margin = latest_fcf_m.map(|f| f / current_sales_m);
-    let latest_adj_fcf_margin = latest_adj_fcf_m.map(|f| f / current_sales_m);
-    let median_fcf_margin = compute_median_fcf_margin(
-        &annual_history,
-        latest_adj_fcf_margin.or(latest_fcf_margin),
-        latest_npm,
-    );
-
+    let latest_npm = base.net_income_m / base.sales_m;
+    let latest_fcf_margin = base.fcf_m.map(|f| f / base.sales_m);
     let market_cap_m = quote.price * diluted_shares_m;
-    let trailing_adj_fcf_yield = latest_adj_fcf_m
-        .or(latest_fcf_m)
-        .filter(|_| market_cap_m > 0.0)
-        .map(|f| f / market_cap_m);
     let bs = extract_balance_sheet(facts, market_cap_m);
-    let (cash_m, total_debt_m, net_cash_m, enterprise_value_m, balance_sheet_date) = (
-        bs.cash_m,
-        bs.total_debt_m,
-        bs.net_cash_m,
-        bs.enterprise_value_m,
-        bs.date,
-    );
 
     Ok(CompanySnapshot {
         ticker: ticker.into(),
@@ -477,28 +427,23 @@ pub fn parse_company_facts(
         cik: cik_padded.into(),
         currency: quote.currency.clone(),
         fetched_at,
-        baseline_period,
-        base_year,
+        baseline_period: base.period,
+        base_year: base.base_year,
         current_price: quote.price,
         diluted_shares_m,
         market_cap_m,
-        current_sales_m,
-        latest_net_income_m,
+        current_sales_m: base.sales_m,
+        latest_net_income_m: base.net_income_m,
         latest_npm,
-        latest_sbc_m,
-        latest_fcf_m,
-        latest_adj_fcf_m,
+        latest_fcf_m: base.fcf_m,
         latest_fcf_margin,
-        latest_adj_fcf_margin,
-        trailing_adj_fcf_yield,
-        median_fcf_margin,
         historical_sales_cagr: sales_cagr(&annual_history),
-        current_pe: (latest_net_income_m > 0.0).then(|| market_cap_m / latest_net_income_m),
-        cash_m,
-        total_debt_m,
-        net_cash_m,
-        enterprise_value_m,
-        balance_sheet_date,
+        current_pe: (base.net_income_m > 0.0).then(|| market_cap_m / base.net_income_m),
+        cash_m: bs.cash_m,
+        total_debt_m: bs.total_debt_m,
+        net_cash_m: bs.net_cash_m,
+        enterprise_value_m: bs.enterprise_value_m,
+        balance_sheet_date: bs.date,
         latest_filing: latest_filing.cloned(),
         latest_10k: latest_10k.cloned(),
         annual_history,
@@ -615,8 +560,7 @@ fn annual_map(facts: &[DurationFact]) -> BTreeMap<String, &DurationFact> {
 fn fiscal_year_for_period(start: NaiveDate, end: NaiveDate) -> i32 {
     // Midpoint + 6 months avoids duplicate FY years on 52/53-week Dec/Jan boundaries.
     let mid = start + chrono::Duration::days((end - start).num_days() / 2);
-    let approx_end = mid + chrono::Duration::days(180);
-    approx_end.format("%Y").to_string().parse().unwrap_or(0)
+    (mid + chrono::Duration::days(180)).year()
 }
 
 fn build_annual_history(
@@ -624,15 +568,11 @@ fn build_annual_history(
     ni: &[DurationFact],
     ocf: &[DurationFact],
     capex: &[DurationFact],
-    sbc: &[DurationFact],
-    shares: &[DurationFact],
 ) -> Vec<AnnualFinancials> {
     let sales_m_map = annual_map(rev);
     let ni_m_map = annual_map(ni);
     let ocf_m_map = annual_map(ocf);
     let capex_m_map = annual_map(capex);
-    let sbc_m_map = annual_map(sbc);
-    let shares_m_map = annual_map(shares);
 
     let mut out: Vec<AnnualFinancials> = sales_m_map
         .iter()
@@ -645,9 +585,7 @@ fn build_annual_history(
             let net_income_m = ni_f.val / 1e6;
             let ocf_m = ocf_m_map.get(end_date).map(|f| f.val / 1e6);
             let capex_m = capex_m_map.get(end_date).map(|f| f.val / 1e6);
-            let sbc_m = sbc_m_map.get(end_date).map(|f| f.val / 1e6);
             let fcf_m = ocf_m.zip(capex_m).map(|(o, c)| o - c);
-            let adj_fcf_m = fcf_m.map(|f| f - sbc_m.unwrap_or(0.0));
 
             Some(AnnualFinancials {
                 fiscal_year: fiscal_year_for_period(sales_f.start, sales_f.end),
@@ -657,15 +595,8 @@ fn build_annual_history(
                 net_profit_margin: net_income_m / sales_m,
                 operating_cash_flow_m: ocf_m,
                 capex_m,
-                sbc_m,
                 fcf_m,
-                adj_fcf_m,
                 fcf_margin: fcf_m.map(|f| f / sales_m),
-                adj_fcf_margin: adj_fcf_m.map(|f| f / sales_m),
-                diluted_shares_m: shares_m_map
-                    .get(end_date)
-                    .filter(|f| f.val > 0.0)
-                    .map(|f| f.val / 1e6),
             })
         })
         .collect();
@@ -738,31 +669,18 @@ fn extract_standalone_quarters(facts: &[DurationFact]) -> BTreeMap<NaiveDate, (N
         if let Some(f1) = q1 {
             quarters.insert(f1.end, (f1.start, 1, fy_year, f1.val));
         }
-        if let Some(f2) = q2_ytd {
-            if let Some(&dq) = direct_q.get(&f2.end) {
-                quarters.insert(f2.end, (dq.start, 2, fy_year, dq.val));
-            } else if let Some(f1) = q1
-                && f1.tag == f2.tag
-            {
-                quarters.insert(f2.end, (f1.end + chrono::Duration::days(1), 2, fy_year, f2.val - f1.val));
-            }
-        }
-        if let Some(f3) = q3_ytd {
-            if let Some(&dq) = direct_q.get(&f3.end) {
-                quarters.insert(f3.end, (dq.start, 3, fy_year, dq.val));
-            } else if let Some(f2) = q2_ytd
-                && f2.tag == f3.tag
-            {
-                quarters.insert(f3.end, (f2.end + chrono::Duration::days(1), 3, fy_year, f3.val - f2.val));
-            }
-        }
-        if let Some(f4) = fy_12m {
-            if let Some(&dq) = direct_q.get(&f4.end) {
-                quarters.insert(f4.end, (dq.start, 4, fy_year, dq.val));
-            } else if let Some(f3) = q3_ytd
-                && f3.tag == f4.tag
-            {
-                quarters.insert(f4.end, (f3.end + chrono::Duration::days(1), 4, fy_year, f4.val - f3.val));
+        for (q_num, cur_ytd, prev_ytd) in [(2, q2_ytd, q1), (3, q3_ytd, q2_ytd), (4, fy_12m, q3_ytd)] {
+            if let Some(cur) = cur_ytd {
+                if let Some(&dq) = direct_q.get(&cur.end) {
+                    quarters.insert(cur.end, (dq.start, q_num, fy_year, dq.val));
+                } else if let Some(prev) = prev_ytd
+                    && prev.tag == cur.tag
+                {
+                    quarters.insert(
+                        cur.end,
+                        (prev.end + chrono::Duration::days(1), q_num, fy_year, cur.val - prev.val),
+                    );
+                }
             }
         }
     }
@@ -775,13 +693,11 @@ fn build_quarterly_history(
     ni: &[DurationFact],
     ocf: &[DurationFact],
     capex: &[DurationFact],
-    sbc: &[DurationFact],
 ) -> Vec<QuarterlyFinancials> {
     let q_rev = extract_standalone_quarters(rev);
     let q_ni = extract_standalone_quarters(ni);
     let q_ocf = extract_standalone_quarters(ocf);
     let q_capex = extract_standalone_quarters(capex);
-    let q_sbc = extract_standalone_quarters(sbc);
 
     let mut out: Vec<QuarterlyFinancials> = q_rev
         .iter()
@@ -794,14 +710,11 @@ fn build_quarterly_history(
             let net_income_m = ni_raw / 1e6;
             let ocf_m = q_ocf.get(end_dt).map(|t| t.3 / 1e6);
             let capex_m = q_capex.get(end_dt).map(|t| t.3 / 1e6);
-            let sbc_m = q_sbc.get(end_dt).map(|t| t.3 / 1e6);
             let fcf_m = ocf_m.zip(capex_m).map(|(o, c)| o - c);
-            let adj_fcf_m = fcf_m.map(|f| f - sbc_m.unwrap_or(0.0));
 
             Some(QuarterlyFinancials {
                 label: format!("FY{:02} Q{}", fy_year.rem_euclid(100), q_num),
                 fiscal_year: fy_year,
-                quarter: q_num,
                 period_start: start_dt.format("%Y-%m-%d").to_string(),
                 period_end: end_dt.format("%Y-%m-%d").to_string(),
                 sales_m,
@@ -809,11 +722,8 @@ fn build_quarterly_history(
                 net_profit_margin: net_income_m / sales_m,
                 operating_cash_flow_m: ocf_m,
                 capex_m,
-                sbc_m,
                 fcf_m,
-                adj_fcf_m,
                 fcf_margin: fcf_m.map(|f| f / sales_m),
-                adj_fcf_margin: adj_fcf_m.map(|f| f / sales_m),
             })
         })
         .collect();
@@ -824,11 +734,16 @@ fn build_quarterly_history(
     out
 }
 
+struct PeriodBaseline {
+    period: String,
+    base_year: i32,
+    sales_m: f64,
+    net_income_m: f64,
+    fcf_m: Option<f64>,
+}
+
 /// Sum the latest 4 strictly contiguous standalone quarters into a TTM baseline.
-#[allow(clippy::type_complexity)]
-fn compute_ttm(
-    quarters: &[QuarterlyFinancials],
-) -> Option<(String, i32, f64, f64, Option<f64>, Option<f64>, Option<f64>)> {
+fn compute_ttm(quarters: &[QuarterlyFinancials]) -> Option<PeriodBaseline> {
     if quarters.len() < 4 {
         return None;
     }
@@ -837,41 +752,37 @@ fn compute_ttm(
     for q in slice {
         let s = NaiveDate::parse_from_str(&q.period_start, "%Y-%m-%d").ok()?;
         let e = NaiveDate::parse_from_str(&q.period_end, "%Y-%m-%d").ok()?;
-        let days = (e - s).num_days();
-        if !(70..=110).contains(&days) {
+        if !(70..=110).contains(&(e - s).num_days()) {
             return None;
         }
         parsed.push((s, e));
     }
     for win in parsed.windows(2) {
-        let gap = (win[1].0 - win[0].1).num_days();
-        if !(0..=7).contains(&gap) {
+        if !(0..=7).contains(&(win[1].0 - win[0].1).num_days()) {
             return None;
         }
     }
-    let span_days = (parsed[3].1 - parsed[0].0).num_days();
-    if !(330..=400).contains(&span_days) {
+    if !(330..=400).contains(&(parsed[3].1 - parsed[0].0).num_days()) {
         return None;
     }
 
-    let sales: f64 = slice.iter().map(|q| q.sales_m).sum();
-    if sales <= 0.0 {
+    let sales_m: f64 = slice.iter().map(|q| q.sales_m).sum();
+    if sales_m <= 0.0 {
         return None;
     }
-    let ni: f64 = slice.iter().map(|q| q.net_income_m).sum();
-    let sbc = if slice.iter().all(|q| q.sbc_m.is_some()) {
-        Some(slice.iter().filter_map(|q| q.sbc_m).sum())
-    } else {
-        None
-    };
-    let fcf = if slice.iter().all(|q| q.fcf_m.is_some()) {
-        Some(slice.iter().filter_map(|q| q.fcf_m).sum())
-    } else {
-        None
-    };
-    let adj_fcf = fcf.map(|f| f - sbc.unwrap_or(0.0));
-    let base_year = slice[3].period_end.get(..4)?.parse::<i32>().ok()?;
-    Some(("TTM".to_string(), base_year, sales, ni, sbc, fcf, adj_fcf))
+    let net_income_m: f64 = slice.iter().map(|q| q.net_income_m).sum();
+    let fcf_m = slice
+        .iter()
+        .all(|q| q.fcf_m.is_some())
+        .then(|| slice.iter().filter_map(|q| q.fcf_m).sum());
+    let base_year = parsed[3].1.year();
+    Some(PeriodBaseline {
+        period: "TTM".to_string(),
+        base_year,
+        sales_m,
+        net_income_m,
+        fcf_m,
+    })
 }
 
 struct InstantPoint {
@@ -880,7 +791,14 @@ struct InstantPoint {
     val: f64,
 }
 
-fn latest_instant(facts: &Value, tags: &[(&str, &'static str)], unit: &str) -> Option<InstantPoint> {
+/// Select the highest-ranked balance-sheet instant fact, either latest overall (`target_end = None`)
+/// or anchored to a specific balance-sheet date (`target_end = Some(date)`).
+fn pick_instant(
+    facts: &Value,
+    tags: &[(&str, &'static str)],
+    unit: &str,
+    target_end: Option<&str>,
+) -> Option<InstantPoint> {
     let mut winner: Option<(String, String, bool, usize, &'static str, f64)> = None;
     for (tag_idx, &(tax, tag)) in tags.iter().enumerate() {
         let Some(items) = facts
@@ -906,6 +824,9 @@ fn latest_instant(facts: &Value, tags: &[(&str, &'static str)], unit: &str) -> O
             ) else {
                 continue;
             };
+            if target_end.is_some_and(|t| end != t) {
+                continue;
+            }
             let filed = item.get("filed").and_then(Value::as_str).unwrap_or("");
             let is_amended = form.ends_with("/A");
             let cand = (end.to_string(), filed.to_string(), is_amended, priority, tag, val);
@@ -917,55 +838,6 @@ fn latest_instant(facts: &Value, tags: &[(&str, &'static str)], unit: &str) -> O
         }
     }
     winner.map(|(end, _, _, _, tag, val)| InstantPoint { end, tag, val })
-}
-
-fn instant_at_date(
-    facts: &Value,
-    tags: &[(&str, &'static str)],
-    unit: &str,
-    target_end: &str,
-) -> Option<InstantPoint> {
-    let mut winner: Option<(String, bool, usize, &'static str, f64)> = None;
-    for (tag_idx, &(tax, tag)) in tags.iter().enumerate() {
-        let Some(items) = facts
-            .pointer(&format!("/facts/{tax}/{tag}/units/{unit}"))
-            .and_then(Value::as_array)
-        else {
-            continue;
-        };
-        let priority = tags.len() - tag_idx;
-        for item in items {
-            if item.get("start").is_some() {
-                continue;
-            }
-            let Some(form) = item.get("form").and_then(Value::as_str) else {
-                continue;
-            };
-            if !matches!(form, "10-K" | "10-K/A" | "10-Q" | "10-Q/A") {
-                continue;
-            }
-            if item.get("end").and_then(Value::as_str) != Some(target_end) {
-                continue;
-            }
-            let Some(val) = item.get("val").and_then(Value::as_f64).filter(|v| v.is_finite()) else {
-                continue;
-            };
-            let filed = item.get("filed").and_then(Value::as_str).unwrap_or("");
-            let is_amended = form.ends_with("/A");
-            let cand = (filed.to_string(), is_amended, priority, tag, val);
-            if winner
-                .as_ref()
-                .is_none_or(|cur| (&cand.0, cand.1, cand.2) > (&cur.0, cur.1, cur.2))
-            {
-                winner = Some(cand);
-            }
-        }
-    }
-    winner.map(|(_, _, _, tag, val)| InstantPoint {
-        end: target_end.to_string(),
-        tag,
-        val,
-    })
 }
 
 #[derive(Default)]
@@ -980,8 +852,8 @@ struct BalanceSheetTotals {
 /// Extract cash (+ separate short-term marketable securities when combined tag is absent),
 /// total debt, net cash, and Enterprise Value anchored to one consistent balance-sheet date.
 fn extract_balance_sheet(facts: &Value, market_cap_m: f64) -> BalanceSheetTotals {
-    let cash_latest = latest_instant(facts, ALL_CASH_ANCHOR_TAGS, "USD");
-    let lt_latest = latest_instant(facts, LT_DEBT_TAGS, "USD");
+    let cash_latest = pick_instant(facts, ALL_CASH_ANCHOR_TAGS, "USD", None);
+    let lt_latest = pick_instant(facts, LT_DEBT_TAGS, "USD", None);
     let anchor_date = match (&cash_latest, &lt_latest) {
         (Some(c), Some(l)) => Some(if c.end >= l.end { c.end.clone() } else { l.end.clone() }),
         (Some(c), None) => Some(c.end.clone()),
@@ -992,11 +864,11 @@ fn extract_balance_sheet(facts: &Value, market_cap_m: f64) -> BalanceSheetTotals
         return BalanceSheetTotals::default();
     };
 
-    let cash_raw = if let Some(combined) = instant_at_date(facts, COMBINED_CASH_TAGS, "USD", &date) {
+    let cash_raw = if let Some(combined) = pick_instant(facts, COMBINED_CASH_TAGS, "USD", Some(&date)) {
         Some(combined.val)
     } else {
-        let cash_only = instant_at_date(facts, CASH_ONLY_TAGS, "USD", &date).map(|p| p.val);
-        let sti = instant_at_date(facts, SHORT_TERM_INVESTMENT_TAGS, "USD", &date).map(|p| p.val);
+        let cash_only = pick_instant(facts, CASH_ONLY_TAGS, "USD", Some(&date)).map(|p| p.val);
+        let sti = pick_instant(facts, SHORT_TERM_INVESTMENT_TAGS, "USD", Some(&date)).map(|p| p.val);
         match (cash_only, sti) {
             (Some(c), Some(s)) => Some(c + s),
             (Some(c), None) => Some(c),
@@ -1005,10 +877,10 @@ fn extract_balance_sheet(facts: &Value, market_cap_m: f64) -> BalanceSheetTotals
         }
     };
     let cash_m = cash_raw.map(|v| v / 1e6);
-    let lt_pt = instant_at_date(facts, LT_DEBT_TAGS, "USD", &date);
-    let dc_pt = instant_at_date(facts, DEBT_CURRENT_TAGS, "USD", &date);
-    let ltdc_pt = instant_at_date(facts, LT_DEBT_CURRENT_TAGS, "USD", &date);
-    let cp_pt = instant_at_date(facts, COMMERCIAL_PAPER_TAGS, "USD", &date);
+    let lt_pt = pick_instant(facts, LT_DEBT_TAGS, "USD", Some(&date));
+    let dc_pt = pick_instant(facts, DEBT_CURRENT_TAGS, "USD", Some(&date));
+    let ltdc_pt = pick_instant(facts, LT_DEBT_CURRENT_TAGS, "USD", Some(&date));
+    let cp_pt = pick_instant(facts, COMMERCIAL_PAPER_TAGS, "USD", Some(&date));
 
     let total_debt_raw: Option<f64> = match &lt_pt {
         Some(lt) if lt.tag == "LongTermDebt" => {
@@ -1048,29 +920,6 @@ fn extract_balance_sheet(facts: &Value, market_cap_m: f64) -> BalanceSheetTotals
         net_cash_m,
         enterprise_value_m: ev_m,
         date: Some(date),
-    }
-}
-
-fn compute_median_fcf_margin(
-    history: &[AnnualFinancials],
-    latest_adj_fcf_margin: Option<f64>,
-    fallback_npm: f64,
-) -> f64 {
-    let mut vals: Vec<f64> = history
-        .iter()
-        .rev()
-        .take(3)
-        .filter_map(|y| y.adj_fcf_margin.or(y.fcf_margin).filter(|v| v.is_finite()))
-        .collect();
-    if vals.is_empty() {
-        return latest_adj_fcf_margin.unwrap_or(fallback_npm);
-    }
-    vals.sort_by(f64::total_cmp);
-    let mid = vals.len() / 2;
-    if vals.len() % 2 == 1 {
-        vals[mid]
-    } else {
-        0.5 * (vals[mid - 1] + vals[mid])
     }
 }
 

@@ -14,7 +14,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use ts_rs::TS;
 
 use crate::dcf::{
-    Assumptions, CompanyBaseline, DEFAULT_HORIZON, DcfError, SensitivityGrid, Valuation,
+    DEFAULT_HORIZON, DcfError, EvaluateRequest, EvaluateResponse, SensitivityGrid, Valuation,
     default_sensitivity, evaluate,
 };
 use crate::edgar::{CompanySnapshot, EdgarError, fetch_snapshot, normalize_ticker};
@@ -56,18 +56,18 @@ pub struct TickerWorkspace {
     pub sensitivity: SensitivityGrid,
 }
 
-#[derive(Debug, Deserialize, Serialize, TS)]
-#[ts(export)]
-pub struct EvaluateRequest {
-    pub baseline: CompanyBaseline,
-    pub assumptions: Assumptions,
-}
-
-#[derive(Debug, Deserialize, Serialize, TS)]
-#[ts(export)]
-pub struct EvaluateResponse {
-    pub valuation: Valuation,
-    pub sensitivity: SensitivityGrid,
+impl TickerWorkspace {
+    pub fn summary(&self) -> TickerSummary {
+        TickerSummary {
+            ticker: self.snapshot.ticker.clone(),
+            company_name: self.snapshot.company_name.clone(),
+            current_price: self.snapshot.current_price,
+            fair_value_per_share: Some(self.valuation.fair_value_per_share),
+            upside_pct: Some(self.valuation.upside_pct),
+            source: self.analysis.input.source.clone(),
+            updated_at: self.analysis.updated_at.clone(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -303,18 +303,15 @@ async fn delete_ticker(
 }
 
 async fn evaluate_dcf(Json(req): Json<EvaluateRequest>) -> Result<Json<EvaluateResponse>, ApiError> {
-    let resp = run_blocking(move || {
-        let valuation = evaluate(&req.baseline, &req.assumptions)?;
-        let sensitivity = default_sensitivity(&req.baseline, &req.assumptions)?;
-        Ok(EvaluateResponse { valuation, sensitivity })
-    })
-    .await?;
-    Ok(Json(resp))
+    let valuation = evaluate(&req.baseline, &req.assumptions)?;
+    let sensitivity = default_sensitivity(&req.baseline, &req.assumptions)?;
+    Ok(Json(EvaluateResponse { valuation, sensitivity }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dcf::Assumptions;
     use crate::store::DriverNotes;
 
     #[tokio::test]
@@ -334,13 +331,8 @@ mod tests {
             current_sales_m: 391_000.0,
             latest_net_income_m: 93_736.0,
             latest_npm: 93_736.0 / 391_000.0,
-            latest_sbc_m: Some(11_000.0),
             latest_fcf_m: Some(108_807.0),
-            latest_adj_fcf_m: Some(97_807.0),
             latest_fcf_margin: Some(108_807.0 / 391_000.0),
-            latest_adj_fcf_margin: Some(97_807.0 / 391_000.0),
-            trailing_adj_fcf_yield: Some(97_807.0 / (225.0 * 15_400.0)),
-            median_fcf_margin: 0.25,
             historical_sales_cagr: Some(0.06),
             current_pe: Some(36.9),
             cash_m: None,
@@ -370,7 +362,6 @@ mod tests {
                 sales_growth_notes: DriverNotes::default(),
                 npm_notes: DriverNotes::default(),
                 exit_multiple_notes: DriverNotes::default(),
-                market_pricing_summary: String::new(),
             }),
         )
         .await;
@@ -386,7 +377,6 @@ mod tests {
                 sales_growth_notes: DriverNotes::default(),
                 npm_notes: DriverNotes::default(),
                 exit_multiple_notes: DriverNotes::default(),
-                market_pricing_summary: "Market prices ~16% annual sales growth.".into(),
             }),
         )
         .await

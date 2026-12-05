@@ -1,4 +1,7 @@
 import type { AnalysisInput } from './types/AnalysisInput';
+import type { Assumptions } from './types/Assumptions';
+import type { CompanyBaseline } from './types/CompanyBaseline';
+import type { CompanySnapshot } from './types/CompanySnapshot';
 import type { EvaluateRequest } from './types/EvaluateRequest';
 import type { EvaluateResponse } from './types/EvaluateResponse';
 import type { TickerAnalysis } from './types/TickerAnalysis';
@@ -18,14 +21,27 @@ interface WasmDcfModule {
 let wasmPromise: Promise<WasmDcfModule> | null = null;
 const workspaceCache = new Map<string, TickerWorkspace>();
 
+export function baselineOf(snapshot: CompanySnapshot): CompanyBaseline {
+  return {
+    current_sales: snapshot.current_sales_m,
+    diluted_shares: snapshot.diluted_shares_m,
+    current_price: snapshot.current_price,
+  };
+}
+
 function loadWasm(): Promise<WasmDcfModule> {
   if (!wasmPromise) {
     const jsUrl = new URL(`${BASE}wasm/fairvalue.js`, window.location.origin).href;
     const wasmUrl = new URL(`${BASE}wasm/fairvalue_bg.wasm`, window.location.origin).href;
-    wasmPromise = (import(/* @vite-ignore */ jsUrl) as Promise<WasmDcfModule>).then(async (mod) => {
-      await mod.default({ module_or_path: wasmUrl });
-      return mod;
-    });
+    wasmPromise = (import(/* @vite-ignore */ jsUrl) as Promise<WasmDcfModule>)
+      .then(async (mod) => {
+        await mod.default({ module_or_path: wasmUrl });
+        return mod;
+      })
+      .catch((err) => {
+        wasmPromise = null;
+        throw err;
+      });
   }
   return wasmPromise;
 }
@@ -33,11 +49,14 @@ function loadWasm(): Promise<WasmDcfModule> {
 async function evalWasm(body: EvaluateRequest): Promise<EvaluateResponse> {
   const mod = await loadWasm();
   try {
-    const raw = mod.evaluate_dcf_json(JSON.stringify(body));
-    return JSON.parse(raw) as EvaluateResponse;
+    return JSON.parse(mod.evaluate_dcf_json(JSON.stringify(body))) as EvaluateResponse;
   } catch (err) {
     throw new Error(err instanceof Error ? err.message : String(err));
   }
+}
+
+function evalSnapshot(snapshot: CompanySnapshot, assumptions: Assumptions): Promise<EvaluateResponse> {
+  return evalWasm({ baseline: baselineOf(snapshot), assumptions });
 }
 
 function readStoredAnalysis(ticker: string): TickerAnalysis | null {
@@ -63,11 +82,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(path, {
-    ...init,
-    headers,
-  });
-
+  const res = await fetch(path, { ...init, headers });
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     const text = (await res.text()).trim();
@@ -128,35 +143,26 @@ const serverApi = {
 const staticApi = {
   listTickers: async (signal?: AbortSignal): Promise<TickerSummary[]> => {
     const items = await request<TickerSummary[]>(`${BASE}data/index.json`, { signal });
-    const out: TickerSummary[] = [];
-    for (const item of items) {
-      const saved = readStoredAnalysis(item.ticker);
-      if (!saved) {
-        out.push(item);
-        continue;
-      }
-      try {
-        const ws = await loadStaticBaseWorkspace(item.ticker, signal);
-        const evalRes = await evalWasm({
-          baseline: {
-            current_sales: ws.snapshot.current_sales_m,
-            diluted_shares: ws.snapshot.diluted_shares_m,
-            current_price: ws.snapshot.current_price,
-          },
-          assumptions: saved.assumptions,
-        });
-        out.push({
-          ...item,
-          fair_value_per_share: evalRes.valuation.fair_value_per_share,
-          upside_pct: evalRes.valuation.upside_pct,
-          source: saved.source,
-          updated_at: saved.updated_at,
-        });
-      } catch {
-        out.push(item);
-      }
-    }
-    return out;
+    return Promise.all(
+      items.map(async (item) => {
+        const saved = readStoredAnalysis(item.ticker);
+        if (!saved) return item;
+        try {
+          const ws = await loadStaticBaseWorkspace(item.ticker, signal);
+          const { valuation } = await evalSnapshot(ws.snapshot, saved.assumptions);
+          return {
+            ...item,
+            fair_value_per_share: valuation.fair_value_per_share,
+            upside_pct: valuation.upside_pct,
+            source: saved.source,
+            updated_at: saved.updated_at,
+          };
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') throw err;
+          return item;
+        }
+      })
+    );
   },
 
   fetchTicker: async (): Promise<TickerWorkspace> => {
@@ -168,21 +174,10 @@ const staticApi = {
     const saved = readStoredAnalysis(ws.snapshot.ticker);
     if (!saved) return ws;
     try {
-      const evalRes = await evalWasm({
-        baseline: {
-          current_sales: ws.snapshot.current_sales_m,
-          diluted_shares: ws.snapshot.diluted_shares_m,
-          current_price: ws.snapshot.current_price,
-        },
-        assumptions: saved.assumptions,
-      });
-      return {
-        snapshot: ws.snapshot,
-        analysis: saved,
-        valuation: evalRes.valuation,
-        sensitivity: evalRes.sensitivity,
-      };
-    } catch {
+      const { valuation, sensitivity } = await evalSnapshot(ws.snapshot, saved.assumptions);
+      return { snapshot: ws.snapshot, analysis: saved, valuation, sensitivity };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
       return ws;
     }
   },
@@ -193,33 +188,18 @@ const staticApi = {
     signal?: AbortSignal
   ): Promise<TickerWorkspace> => {
     const ws = await loadStaticBaseWorkspace(ticker, signal);
-    const evalRes = await evalWasm({
-      baseline: {
-        current_sales: ws.snapshot.current_sales_m,
-        diluted_shares: ws.snapshot.diluted_shares_m,
-        current_price: ws.snapshot.current_price,
-      },
-      assumptions: body.assumptions,
-    });
+    const { valuation, sensitivity } = await evalSnapshot(ws.snapshot, body.assumptions);
     const analysis: TickerAnalysis = {
       ...body,
       ticker: ws.snapshot.ticker,
       updated_at: new Date().toISOString(),
     };
     writeStoredAnalysis(ws.snapshot.ticker, analysis);
-    return {
-      snapshot: ws.snapshot,
-      analysis,
-      valuation: evalRes.valuation,
-      sensitivity: evalRes.sensitivity,
-    };
+    return { snapshot: ws.snapshot, analysis, valuation, sensitivity };
   },
 
-  deleteTicker: async (): Promise<void> => {
-    // Watchlist tickers are static in GitHub Pages mode.
-  },
-
-  evaluateDcf: async (body: EvaluateRequest): Promise<EvaluateResponse> => evalWasm(body),
+  deleteTicker: async (): Promise<void> => {},
+  evaluateDcf: (body: EvaluateRequest): Promise<EvaluateResponse> => evalWasm(body),
 };
 
 export const api = isStaticMode ? staticApi : serverApi;

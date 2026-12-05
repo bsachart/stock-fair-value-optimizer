@@ -2,4 +2,4 @@
 import type { Assumptions } from "./Assumptions";
 import type { DriverNotes } from "./DriverNotes";
 
-export type AnalysisInput = { source: string, assumptions: Assumptions, prefilled_assumptions: Assumptions | null, sales_growth_notes: DriverNotes, npm_notes: DriverNotes, exit_multiple_notes: DriverNotes, market_pricing_summary: string, };
+export type AnalysisInput = { source: string, assumptions: Assumptions, prefilled_assumptions: Assumptions | null, sales_growth_notes: DriverNotes, npm_notes: DriverNotes, exit_multiple_notes: DriverNotes, };

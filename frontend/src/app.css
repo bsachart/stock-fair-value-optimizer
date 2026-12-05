@@ -526,32 +526,38 @@ input[type='range'] {
   accent-color: var(--accent);
 }
 
-/* Unified Horizontal Financial Model Table */
+/* Shared Table Base + Unified Financial Model Table */
 .table-wrap-full {
   overflow-x: auto;
 }
 
-.model-table {
+.model-table,
+.num-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.85rem;
+  font-size: 0.84rem;
   font-variant-numeric: tabular-nums;
 }
 .model-table th,
-.model-table td {
-  padding: 0.5rem 0.6rem;
+.model-table td,
+.num-table th,
+.num-table td {
+  padding: 0.5rem 0.65rem;
   text-align: right;
   border-bottom: 1px solid var(--border);
   vertical-align: middle;
 }
-.model-table th {
+.model-table th,
+.num-table th {
   color: var(--muted);
   font-weight: 600;
-  font-size: 0.75rem;
+  font-size: 0.74rem;
   white-space: nowrap;
 }
 .model-table th:first-child,
-.model-table td:first-child {
+.model-table td:first-child,
+.num-table th:first-child,
+.num-table td:first-child {
   text-align: left;
 }
 .col-metric {
@@ -593,8 +599,8 @@ input[type='range'] {
   padding-top: 0.35rem;
   padding-bottom: 0.6rem;
 }
-.metric-sub {
-  padding-left: 1rem !important;
+.model-table .metric-sub {
+  padding-left: 1rem;
   color: var(--muted);
   font-size: 0.8rem;
 }
@@ -643,7 +649,6 @@ input[type='number'].all-input {
 input[type='number'].cell-input:hover,
 input[type='number'].cell-input:focus {
   border-color: var(--accent);
-  outline: none;
 }
 
 .proj-summary {
@@ -700,27 +705,6 @@ input[type='number'].cell-input:focus {
   font-weight: 600;
 }
 
-.num-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.84rem;
-  font-variant-numeric: tabular-nums;
-}
-.num-table th,
-.num-table td {
-  padding: 0.5rem 0.65rem;
-  text-align: right;
-  border-bottom: 1px solid var(--border);
-}
-.num-table th {
-  color: var(--muted);
-  font-weight: 600;
-  font-size: 0.74rem;
-}
-.num-table th:first-child,
-.num-table td:first-child {
-  text-align: left;
-}
 .yr-label {
   font-weight: 600;
   color: var(--text);

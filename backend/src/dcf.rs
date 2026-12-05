@@ -102,37 +102,33 @@ pub struct Valuation {
     pub fair_equity_value: f64,
     pub fair_value_per_share: f64,
     pub current_price: f64,
-    /// `(fair_value_per_share - current_price) / current_price`.
+    /// `(fair_equity_value - market_cap) / market_cap`.
     pub upside_pct: f64,
-    /// `(fair_value_per_share - current_price) / fair_value_per_share`, or `None` if fair value <= 0.
-    pub margin_of_safety_pct: Option<f64>,
-    /// Average annual projected FCF over `N` years divided by current market cap.
-    pub avg_fcf_yield_on_price: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "server", derive(TS), ts(export))]
-#[serde(rename_all = "snake_case")]
-pub enum SensitivityAxis {
-    /// Overrides all `N` forecast years uniformly.
-    SalesGrowth,
-    /// Overrides all `N` forecast years uniformly.
-    NetProfitMargin,
-    /// Overrides all `N` forecast years uniformly.
-    FcfMargin,
-    ExitMultiple,
-    DiscountRate,
-}
-
+/// 5x5 sensitivity matrix of Present Equity Value across uniform Sales Growth (rows)
+/// and Year-`N` Exit P/E (columns).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "server", derive(TS), ts(export))]
 pub struct SensitivityGrid {
-    pub row_axis: SensitivityAxis,
-    pub row_values: Vec<f64>,
-    pub col_axis: SensitivityAxis,
-    pub col_values: Vec<f64>,
-    /// Row-major matrix: `fair_values[row_idx][col_idx]`.
-    pub fair_values: Vec<Vec<f64>>,
+    pub growth_values: Vec<f64>,
+    pub multiple_values: Vec<f64>,
+    /// Row-major matrix of Present Equity Value (`fair_equity_values[row_idx][col_idx]`).
+    pub fair_equity_values: Vec<Vec<f64>>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "server", derive(TS), ts(export))]
+pub struct EvaluateRequest {
+    pub baseline: CompanyBaseline,
+    pub assumptions: Assumptions,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "server", derive(TS), ts(export))]
+pub struct EvaluateResponse {
+    pub valuation: Valuation,
+    pub sensitivity: SensitivityGrid,
 }
 
 #[derive(Debug, Error, Clone, PartialEq)]
@@ -145,10 +141,6 @@ pub enum DcfError {
     },
     #[error("forecast horizon must be between 1 and {MAX_HORIZON} years, got {0}")]
     InvalidHorizon(usize),
-    #[error("sensitivity axis `{axis}` values must be non-empty")]
-    EmptySensitivityAxis { axis: &'static str },
-    #[error("sensitivity row and column axes must differ")]
-    DuplicateSensitivityAxis,
     #[error("numerical overflow while computing {context}")]
     NumericalOverflow { context: &'static str },
 }
@@ -166,17 +158,8 @@ pub fn evaluate(
     let fair_equity_value = check_finite("fair_equity_value", pv_fcf_total + pv_terminal_value)?;
     let fair_value_per_share =
         check_finite("fair_value_per_share", fair_equity_value / company.diluted_shares)?;
-    let upside_pct = check_finite(
-        "upside_pct",
-        (fair_value_per_share - company.current_price) / company.current_price,
-    )?;
-    let margin_of_safety_pct = (fair_value_per_share > 0.0)
-        .then(|| (fair_value_per_share - company.current_price) / fair_value_per_share)
-        .filter(|v| v.is_finite());
-
     let market_cap = check_finite("market_cap", company.current_price * company.diluted_shares)?;
-    let avg_annual_fcf = projections.iter().map(|p| p.fcf).sum::<f64>() / projections.len() as f64;
-    let avg_fcf_yield_on_price = check_finite("avg_fcf_yield_on_price", avg_annual_fcf / market_cap)?;
+    let upside_pct = check_finite("upside_pct", (fair_equity_value - market_cap) / market_cap)?;
 
     Ok(Valuation {
         horizon: assumptions.horizon(),
@@ -190,104 +173,49 @@ pub fn evaluate(
         fair_value_per_share,
         current_price: company.current_price,
         upside_pct,
-        margin_of_safety_pct,
-        avg_fcf_yield_on_price,
     })
 }
 
-pub fn sensitivity_grid(
-    company: &CompanyBaseline,
-    base: &Assumptions,
-    row_axis: SensitivityAxis,
-    row_values: &[f64],
-    col_axis: SensitivityAxis,
-    col_values: &[f64],
-) -> Result<SensitivityGrid, DcfError> {
-    validate_company(company)?;
-    validate_assumptions(base)?;
-    if row_axis == col_axis {
-        return Err(DcfError::DuplicateSensitivityAxis);
-    }
-    if row_values.is_empty() {
-        return Err(DcfError::EmptySensitivityAxis { axis: "row" });
-    }
-    if col_values.is_empty() {
-        return Err(DcfError::EmptySensitivityAxis { axis: "column" });
-    }
-
-    let mut fair_values = Vec::with_capacity(row_values.len());
-    for &row_val in row_values {
-        let mut row = Vec::with_capacity(col_values.len());
-        for &col_val in col_values {
-            let mut candidate = base.clone();
-            apply_axis(&mut candidate, row_axis, row_val);
-            apply_axis(&mut candidate, col_axis, col_val);
-            validate_assumptions(&candidate)?;
-
-            let (_, _, pv_fcf, pv_tv) = project(company.current_sales, &candidate)?;
-            let per_share = check_finite("sensitivity", (pv_fcf + pv_tv) / company.diluted_shares)?;
-            row.push(per_share);
-        }
-        fair_values.push(row);
-    }
-
-    Ok(SensitivityGrid {
-        row_axis,
-        row_values: row_values.to_vec(),
-        col_axis,
-        col_values: col_values.to_vec(),
-        fair_values,
-    })
-}
-
-/// Standard 5x5 grid centered on average sales growth (+/- 2% steps, uniform override across `N`
-/// years) and exit P/E (+/- ~15% steps).
+/// Standard 5x5 Present Equity Value matrix centered on average sales growth (+/- 2% steps,
+/// uniform override across `N` years) and exit P/E (+/- ~15% steps).
 pub fn default_sensitivity(
     company: &CompanyBaseline,
     assumptions: &Assumptions,
 ) -> Result<SensitivityGrid, DcfError> {
-    if assumptions.years.is_empty() {
-        return Err(DcfError::InvalidHorizon(0));
-    }
+    validate_company(company)?;
+    validate_assumptions(assumptions)?;
+
     let avg_growth = assumptions.years.iter().map(|y| y.sales_growth).sum::<f64>()
         / assumptions.years.len() as f64;
     let mult_step = (assumptions.exit_multiple * 0.15).max(1.0).round();
 
-    let growth_steps = shifted_window_5(avg_growth, 0.02, -0.90);
-    let multiple_steps = shifted_window_5(assumptions.exit_multiple, mult_step, 0.0);
+    let growth_values = shifted_window_5(avg_growth, 0.02, -0.90);
+    let multiple_values = shifted_window_5(assumptions.exit_multiple, mult_step, 0.0);
 
-    sensitivity_grid(
-        company,
-        assumptions,
-        SensitivityAxis::SalesGrowth,
-        &growth_steps,
-        SensitivityAxis::ExitMultiple,
-        &multiple_steps,
-    )
+    let mut fair_equity_values = Vec::with_capacity(growth_values.len());
+    for &growth in &growth_values {
+        let mut row = Vec::with_capacity(multiple_values.len());
+        for &mult in &multiple_values {
+            let mut candidate = assumptions.clone();
+            candidate.years.iter_mut().for_each(|y| y.sales_growth = growth);
+            candidate.exit_multiple = mult;
+            validate_assumptions(&candidate)?;
+            let (_, _, pv_fcf, pv_tv) = project(company.current_sales, &candidate)?;
+            row.push(check_finite("sensitivity", pv_fcf + pv_tv)?);
+        }
+        fair_equity_values.push(row);
+    }
+
+    Ok(SensitivityGrid {
+        growth_values,
+        multiple_values,
+        fair_equity_values,
+    })
 }
 
 fn shifted_window_5(center: f64, step: f64, min_bound: f64) -> Vec<f64> {
     let start = (center - 2.0 * step).max(min_bound);
     (0..5).map(|i| start + i as f64 * step).collect()
-}
-
-fn apply_axis(assumptions: &mut Assumptions, axis: SensitivityAxis, value: f64) {
-    match axis {
-        SensitivityAxis::SalesGrowth => {
-            assumptions.years.iter_mut().for_each(|y| y.sales_growth = value);
-        }
-        SensitivityAxis::NetProfitMargin => {
-            assumptions
-                .years
-                .iter_mut()
-                .for_each(|y| y.net_profit_margin = value);
-        }
-        SensitivityAxis::FcfMargin => {
-            assumptions.years.iter_mut().for_each(|y| y.fcf_margin = value);
-        }
-        SensitivityAxis::ExitMultiple => assumptions.exit_multiple = value,
-        SensitivityAxis::DiscountRate => assumptions.discount_rate = value,
-    }
 }
 
 fn validate_company(c: &CompanyBaseline) -> Result<(), DcfError> {
@@ -389,21 +317,17 @@ mod tests {
         // 10% growth == 10% discount rate:
         //   NPM = 20% -> Yr-5 Terminal = 200 * 1.1^5 * 15 -> PV(TV) = 3000
         //   FCF Margin = 16% -> PV(FCF_t) = 160/yr -> PV(FCF_total) = 800
-        //   Fair Value / Share = (800 + 3000) / 100 = 38.0
+        //   Fair Equity Value = 3800, Fair Value / Share = 38.0
         let val = evaluate(&sample(), &Assumptions::uniform(5, 0.10, 0.20, 0.16, 15.0)).unwrap();
         approx(val.pv_fcf_total, 800.0, 1e-9);
         approx(val.pv_terminal_value, 3_000.0, 1e-9);
         approx(val.fair_equity_value, 3_800.0, 1e-9);
         approx(val.fair_value_per_share, 38.0, 1e-9);
+        approx(val.upside_pct, (3_800.0 - 5_000.0) / 5_000.0, 1e-9);
     }
 
     #[test]
     fn per_year_schedule_and_overflow_guard() {
-        let co = CompanyBaseline {
-            current_sales: 1_000.0,
-            diluted_shares: 100.0,
-            current_price: 50.0,
-        };
         let assumptions = Assumptions {
             years: vec![
                 YearAssumption { sales_growth: 0.20, net_profit_margin: 0.10, fcf_margin: 0.05 },
@@ -412,9 +336,7 @@ mod tests {
             exit_multiple: 15.0,
             discount_rate: 0.10,
         };
-        // Yr 1: sales = 1200, fcf = 60, pv_fcf = 60 / 1.1
-        // Yr 2: sales = 1320, ni = 264, fcf = 198, pv_fcf = 198 / 1.21, tv = 264 * 15 = 3960, pv_tv = 3960 / 1.21
-        let val = evaluate(&co, &assumptions).unwrap();
+        let val = evaluate(&sample(), &assumptions).unwrap();
         approx(val.projections[0].sales, 1_200.0, 1e-9);
         approx(val.projections[1].sales, 1_320.0, 1e-9);
         approx(val.pv_fcf_total, 60.0 / 1.1 + 198.0 / 1.21, 1e-9);
@@ -427,13 +349,14 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_and_sensitivity_works() {
+    fn rejects_invalid_and_equity_sensitivity_works() {
         let co = sample();
         assert_eq!(
             evaluate(&co, &Assumptions::uniform(0, 0.1, 0.2, 0.2, 15.0)),
             Err(DcfError::InvalidHorizon(0))
         );
         let grid = default_sensitivity(&co, &Assumptions::uniform(5, 0.10, 0.20, 0.20, 15.0)).unwrap();
-        approx(grid.fair_values[2][2], 40.0, 1e-9);
+        // Center cell: PV(FCF)=1000 + PV(TV)=3000 = 4000 equity value
+        approx(grid.fair_equity_values[2][2], 4_000.0, 1e-9);
     }
 }

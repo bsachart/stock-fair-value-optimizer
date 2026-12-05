@@ -15,7 +15,7 @@ use ts_rs::TS;
 use crate::dcf::{Assumptions, DEFAULT_DISCOUNT_RATE};
 use crate::edgar::{CompanySnapshot, normalize_ticker};
 
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -34,7 +34,6 @@ pub struct AnalysisInput {
     pub sales_growth_notes: DriverNotes,
     pub npm_notes: DriverNotes,
     pub exit_multiple_notes: DriverNotes,
-    pub market_pricing_summary: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -78,7 +77,6 @@ impl TickerAnalysis {
                 sales_growth_notes: DriverNotes::default(),
                 npm_notes: DriverNotes::default(),
                 exit_multiple_notes: DriverNotes::default(),
-                market_pricing_summary: String::new(),
             },
         )
     }
@@ -182,40 +180,33 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?;
-        raw.map(|s| {
-            serde_json::from_str::<CompanySnapshot>(&s)
-                .map(hydrate_snapshot)
-                .map_err(|source| StoreError::Json { ticker: k, source })
-        })
-        .transpose()
+        raw.map(|s| serde_json::from_str(&s).map_err(|source| StoreError::Json { ticker: k, source }))
+            .transpose()
     }
 
     pub fn save_analysis(&self, analysis: &TickerAnalysis) -> Result<(), StoreError> {
-        let mut normalized = analysis.clone();
-        normalized.ticker = key(&analysis.ticker);
-        let json = serde_json::to_string(&normalized).map_err(|source| StoreError::Json {
-            ticker: normalized.ticker.clone(),
-            source,
-        })?;
-        self.lock()?.execute(
-            "INSERT INTO analyses (ticker, payload_json, updated_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(ticker) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at",
-            params![normalized.ticker, json, normalized.updated_at],
-        )?;
-        Ok(())
+        self.write_analysis(analysis, true)
     }
 
     pub fn insert_analysis_if_absent(&self, analysis: &TickerAnalysis) -> Result<(), StoreError> {
+        self.write_analysis(analysis, false)
+    }
+
+    fn write_analysis(&self, analysis: &TickerAnalysis, overwrite: bool) -> Result<(), StoreError> {
         let mut normalized = analysis.clone();
         normalized.ticker = key(&analysis.ticker);
         let json = serde_json::to_string(&normalized).map_err(|source| StoreError::Json {
             ticker: normalized.ticker.clone(),
             source,
         })?;
-        self.lock()?.execute(
-            "INSERT OR IGNORE INTO analyses (ticker, payload_json, updated_at) VALUES (?1, ?2, ?3)",
-            params![normalized.ticker, json, normalized.updated_at],
-        )?;
+        let sql = if overwrite {
+            "INSERT INTO analyses (ticker, payload_json, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(ticker) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at"
+        } else {
+            "INSERT OR IGNORE INTO analyses (ticker, payload_json, updated_at) VALUES (?1, ?2, ?3)"
+        };
+        self.lock()?
+            .execute(sql, params![normalized.ticker, json, normalized.updated_at])?;
         Ok(())
     }
 
@@ -260,9 +251,8 @@ impl Store {
 
         let mut out = Vec::with_capacity(raw_rows.len());
         for (ticker, snap_raw, analysis_raw, updated_at) in raw_rows {
-            let snapshot: CompanySnapshot = serde_json::from_str::<CompanySnapshot>(&snap_raw)
-                .map(hydrate_snapshot)
-                .map_err(|source| StoreError::Json {
+            let snapshot: CompanySnapshot =
+                serde_json::from_str(&snap_raw).map_err(|source| StoreError::Json {
                     ticker: ticker.clone(),
                     source,
                 })?;
@@ -286,18 +276,6 @@ impl Store {
 
 fn key(ticker: &str) -> String {
     normalize_ticker(ticker).unwrap_or_else(|_| ticker.trim().to_uppercase().replace('.', "-"))
-}
-
-fn hydrate_snapshot(mut s: CompanySnapshot) -> CompanySnapshot {
-    if s.base_year <= 1900 {
-        s.base_year = s
-            .quarterly_history
-            .last()
-            .map(|q| q.fiscal_year)
-            .or_else(|| s.annual_history.last().map(|a| a.fiscal_year))
-            .unwrap_or_else(|| Utc::now().format("%Y").to_string().parse().unwrap_or(2026));
-    }
-    s
 }
 
 fn round_to(value: f64, decimals: i32) -> f64 {
@@ -326,13 +304,8 @@ mod tests {
             current_sales_m: 245_000.0,
             latest_net_income_m: 88_000.0,
             latest_npm: 88_000.0 / 245_000.0,
-            latest_sbc_m: Some(10_000.0),
             latest_fcf_m: Some(74_000.0),
-            latest_adj_fcf_m: Some(64_000.0),
             latest_fcf_margin: Some(74_000.0 / 245_000.0),
-            latest_adj_fcf_margin: Some(64_000.0 / 245_000.0),
-            trailing_adj_fcf_yield: Some(64_000.0 / (420.0 * 7_450.0)),
-            median_fcf_margin: 0.26,
             historical_sales_cagr: Some(0.14),
             current_pe: Some(35.5),
             cash_m: Some(75_000.0),

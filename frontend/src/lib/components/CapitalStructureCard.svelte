@@ -6,10 +6,9 @@
   interface Props {
     snapshot: CompanySnapshot;
     valuation: Valuation;
-    embedded?: boolean;
   }
 
-  let { snapshot, valuation, embedded = false }: Props = $props();
+  let { snapshot, valuation }: Props = $props();
 
   const cur = $derived(snapshot.currency);
   const marketCapM = $derived(snapshot.market_cap_m);
@@ -17,9 +16,8 @@
   const cashM = $derived(snapshot.cash_m);
   const debtM = $derived(snapshot.total_debt_m);
   const netCashM = $derived(snapshot.net_cash_m);
-  const netDebtM = $derived(netCashM !== null ? -netCashM : null);
   const currentEv = $derived(snapshot.enterprise_value_m);
-  const fairEv = $derived(netDebtM !== null ? fairEquityM + netDebtM : null);
+  const fairEv = $derived(netCashM !== null ? fairEquityM - netCashM : null);
 
   const scaleMax = $derived(
     Math.max(
@@ -35,23 +33,47 @@
   const barWidth = (v: number | null) =>
     v === null || !Number.isFinite(v) ? 0 : Math.min(100, (Math.abs(v) / scaleMax) * 100);
 
+  const barRows = $derived([
+    { label: 'Market Cap (Current Equity)', value: marketCapM, fill: 'fill-mcap', txt: '', highlight: false },
+    { label: '+ Total Debt', value: debtM, fill: 'fill-debt', txt: debtM !== null && debtM > 0 ? 'neg-txt' : '', highlight: false },
+    { label: '− Cash & Short-Term Investments', value: cashM, fill: 'fill-cash', txt: cashM !== null && cashM > 0 ? 'pos-txt' : '', highlight: false },
+    {
+      label: 'Current Enterprise Value',
+      value: currentEv,
+      fill: currentEv !== null && currentEv < 0 ? 'fill-debt' : 'fill-ev',
+      txt: currentEv !== null && currentEv < 0 ? 'neg-txt' : '',
+      highlight: true,
+    },
+    {
+      label: 'Present Equity Value',
+      value: fairEquityM,
+      fill: fairEquityM < 0 ? 'fill-debt' : 'fill-fair',
+      txt: fairEquityM < 0 ? 'neg-txt' : '',
+      highlight: false,
+    },
+    {
+      label: 'Implied Fair EV (Present Equity + Net Debt)',
+      value: fairEv,
+      fill: fairEv !== null && fairEv < 0 ? 'fill-debt' : 'fill-fair',
+      txt: fairEv !== null && currentEv !== null ? (fairEv >= currentEv ? 'pos-txt' : 'neg-txt') : '',
+      highlight: false,
+    },
+  ]);
+
   const evSales = $derived(
     currentEv !== null && currentEv > 0 && snapshot.current_sales_m > 0
       ? currentEv / snapshot.current_sales_m
       : null
   );
-  const trailingFcf = $derived(snapshot.latest_fcf_m);
   const evFcf = $derived(
-    currentEv !== null && currentEv > 0 && trailingFcf !== null && trailingFcf > 0
-      ? currentEv / trailingFcf
+    currentEv !== null && currentEv > 0 && snapshot.latest_fcf_m !== null && snapshot.latest_fcf_m > 0
+      ? currentEv / snapshot.latest_fcf_m
       : null
   );
-  const debtToMcap = $derived(
-    debtM !== null && marketCapM > 0 ? debtM / marketCapM : null
-  );
+  const debtToMcap = $derived(debtM !== null && marketCapM > 0 ? debtM / marketCapM : null);
 </script>
 
-<div class={embedded ? 'ev-panel' : 'card ev-card'}>
+<div class="card ev-card">
   <div class="card-head">
     <div>
       <h3>Enterprise Value &amp; Debt</h3>
@@ -64,79 +86,16 @@
 
   <div class="ev-grid">
     <div class="bars">
-    <div class="bar-row">
-      <div class="bar-meta">
-        <span>Market Cap (Current Equity)</span>
-        <strong>{formatMoneyM(marketCapM, cur)}</strong>
-      </div>
-      <div class="track"><div class="fill fill-mcap" style="width: {barWidth(marketCapM)}%"></div></div>
+      {#each barRows as row}
+        <div class={`bar-row ${row.highlight ? 'highlight' : ''}`}>
+          <div class="bar-meta">
+            <span>{row.label}</span>
+            <strong class={row.txt}>{formatMoneyM(row.value, cur)}</strong>
+          </div>
+          <div class="track"><div class={`fill ${row.fill}`} style="width: {barWidth(row.value)}%"></div></div>
+        </div>
+      {/each}
     </div>
-
-    <div class="bar-row">
-      <div class="bar-meta">
-        <span>+ Total Debt</span>
-        <strong class={debtM !== null && debtM > 0 ? 'neg-txt' : ''}>{formatMoneyM(debtM, cur)}</strong>
-      </div>
-      <div class="track"><div class="fill fill-debt" style="width: {barWidth(debtM)}%"></div></div>
-    </div>
-
-    <div class="bar-row">
-      <div class="bar-meta">
-        <span>&minus; Cash &amp; Short-Term Investments</span>
-        <strong class={cashM !== null && cashM > 0 ? 'pos-txt' : ''}>{formatMoneyM(cashM, cur)}</strong>
-      </div>
-      <div class="track"><div class="fill fill-cash" style="width: {barWidth(cashM)}%"></div></div>
-    </div>
-
-    <div class="bar-row highlight">
-      <div class="bar-meta">
-        <span>Current Enterprise Value</span>
-        <strong class={currentEv !== null && currentEv < 0 ? 'neg-txt' : ''}>
-          {formatMoneyM(currentEv, cur)}
-        </strong>
-      </div>
-      <div class="track">
-        <div
-          class={`fill ${currentEv !== null && currentEv < 0 ? 'fill-debt' : 'fill-ev'}`}
-          style="width: {barWidth(currentEv)}%"
-        ></div>
-      </div>
-    </div>
-
-    <div class="bar-row">
-      <div class="bar-meta">
-        <span>Modeled Fair Equity Value</span>
-        <strong class={fairEquityM < 0 ? 'neg-txt' : ''}>{formatMoneyM(fairEquityM, cur)}</strong>
-      </div>
-      <div class="track">
-        <div
-          class={`fill ${fairEquityM < 0 ? 'fill-debt' : 'fill-fair'}`}
-          style="width: {barWidth(fairEquityM)}%"
-        ></div>
-      </div>
-    </div>
-
-    <div class="bar-row">
-      <div class="bar-meta">
-        <span>Implied Fair EV (Fair Equity + Net Debt)</span>
-        <strong
-          class={fairEv !== null && currentEv !== null
-            ? fairEv >= currentEv
-              ? 'pos-txt'
-              : 'neg-txt'
-            : ''}
-        >
-          {formatMoneyM(fairEv, cur)}
-        </strong>
-      </div>
-      <div class="track">
-        <div
-          class={`fill ${fairEv !== null && fairEv < 0 ? 'fill-debt' : 'fill-fair'}`}
-          style="width: {barWidth(fairEv)}%"
-        ></div>
-      </div>
-    </div>
-  </div>
 
     <div class="ratios">
       <div class="ratio">
@@ -172,12 +131,8 @@
 </div>
 
 <style>
-  .ev-card, .ev-panel { display: flex; flex-direction: column; gap: 0.9rem; }
-  .ev-meta {
-    font-size: 0.86rem;
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-  }
+  .ev-card { display: flex; flex-direction: column; gap: 0.9rem; }
+  .ev-meta { font-size: 0.86rem; color: var(--muted); font-variant-numeric: tabular-nums; }
   .ev-meta strong { color: var(--text); }
   .ev-grid {
     display: grid;
@@ -205,11 +160,7 @@
   .fill-cash { background: #34d399; }
   .fill-ev { background: #818cf8; }
   .fill-fair { background: #38bdf8; }
-  .ratios {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.75rem;
-  }
+  .ratios { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
   .ratio {
     display: flex;
     flex-direction: column;

@@ -1,24 +1,9 @@
 //! WebAssembly entry point exposing `dcf::evaluate` + `dcf::default_sensitivity` to the browser.
-//! Uses JSON serialization to guarantee byte-for-byte parity with the Axum HTTP API.
+//! Shares `EvaluateRequest` / `EvaluateResponse` directly with the native server for exact parity.
 
-use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
-use crate::dcf::{
-    Assumptions, CompanyBaseline, SensitivityGrid, Valuation, default_sensitivity, evaluate,
-};
-
-#[derive(Deserialize)]
-struct EvaluateRequest {
-    baseline: CompanyBaseline,
-    assumptions: Assumptions,
-}
-
-#[derive(Serialize)]
-struct EvaluateResponse {
-    valuation: Valuation,
-    sensitivity: SensitivityGrid,
-}
+use crate::dcf::{EvaluateRequest, EvaluateResponse, default_sensitivity, evaluate};
 
 #[wasm_bindgen]
 pub fn evaluate_dcf_json(req_json: &str) -> Result<String, JsValue> {

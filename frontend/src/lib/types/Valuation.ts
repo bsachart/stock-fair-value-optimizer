@@ -3,14 +3,6 @@ import type { YearProjection } from "./YearProjection";
 
 export type Valuation = { horizon: number, discount_rate: number, exit_multiple: number, projections: Array<YearProjection>, terminal_value: number, pv_terminal_value: number, pv_fcf_total: number, fair_equity_value: number, fair_value_per_share: number, current_price: number, 
 /**
- * `(fair_value_per_share - current_price) / current_price`.
+ * `(fair_equity_value - market_cap) / market_cap`.
  */
-upside_pct: number, 
-/**
- * `(fair_value_per_share - current_price) / fair_value_per_share`, or `None` if fair value <= 0.
- */
-margin_of_safety_pct: number | null, 
-/**
- * Average annual projected FCF over `N` years divided by current market cap.
- */
-avg_fcf_yield_on_price: number, };
+upside_pct: number, };

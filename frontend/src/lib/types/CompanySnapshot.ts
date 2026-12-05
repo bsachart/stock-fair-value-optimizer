@@ -11,8 +11,4 @@ baseline_period: string,
 /**
  * Calendar year of the latest reported period (forecast year 1 is `base_year + 1`).
  */
-base_year: number, current_price: number, diluted_shares_m: number, market_cap_m: number, current_sales_m: number, latest_net_income_m: number, latest_npm: number, latest_sbc_m: number | null, latest_fcf_m: number | null, latest_adj_fcf_m: number | null, latest_fcf_margin: number | null, latest_adj_fcf_margin: number | null, 
-/**
- * Trailing SBC-adjusted FCF divided by current market cap.
- */
-trailing_adj_fcf_yield: number | null, median_fcf_margin: number, historical_sales_cagr: number | null, current_pe: number | null, cash_m: number | null, total_debt_m: number | null, net_cash_m: number | null, enterprise_value_m: number | null, balance_sheet_date: string | null, latest_filing: FilingMeta | null, latest_10k: FilingMeta | null, annual_history: Array<AnnualFinancials>, quarterly_history: Array<QuarterlyFinancials>, };
+base_year: number, current_price: number, diluted_shares_m: number, market_cap_m: number, current_sales_m: number, latest_net_income_m: number, latest_npm: number, latest_fcf_m: number | null, latest_fcf_margin: number | null, historical_sales_cagr: number | null, current_pe: number | null, cash_m: number | null, total_debt_m: number | null, net_cash_m: number | null, enterprise_value_m: number | null, balance_sheet_date: string | null, latest_filing: FilingMeta | null, latest_10k: FilingMeta | null, annual_history: Array<AnnualFinancials>, quarterly_history: Array<QuarterlyFinancials>, };

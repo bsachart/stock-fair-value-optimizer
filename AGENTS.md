@@ -24,4 +24,5 @@ Run these checks after modifying Rust code:
 ```bash
 cargo test --manifest-path backend/Cargo.toml
 cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings
+cargo check --manifest-path backend/Cargo.toml --no-default-features --features wasm --lib
 ```
