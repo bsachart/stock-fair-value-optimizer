@@ -140,9 +140,14 @@
       </div>
       <div class="sticky-nums">
         <span class="sticky-label">Present Value</span>
-        <strong class="sticky-val">{formatPrice(val.fair_value_per_share, cur)}</strong>
+        <strong class="sticky-val">
+          {formatPrice(val.fair_value_per_share, cur)}
+        </strong>
         <span class={val.upside_pct >= 0 ? "pos" : "neg"}>
-          {formatPct(val.upside_pct, 1, true)} vs {formatPrice(snap.current_price, cur)}
+          {formatPct(val.upside_pct, 1, true)} vs {formatPrice(
+            snap.current_price,
+            cur,
+          )}
         </span>
       </div>
     </div>
@@ -273,7 +278,8 @@
             <h2>{snap.ticker}</h2>
             <span class="co-name">{snap.company_name}</span>
             <span class="baseline-meta">
-              &middot; {snap.baseline_period} {baseYear}
+              &middot; {snap.baseline_period}
+              {baseYear}
             </span>
           </div>
           <div class="meta-row">
@@ -297,7 +303,8 @@
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  {snap.latest_filing.form} ({snap.latest_filing.filing_date}) &nearr;
+                  {snap.latest_filing.form} ({snap.latest_filing.filing_date})
+                  &nearr;
                 </a>
               {/if}
               {#if snap.latest_10k && snap.latest_10k.url !== snap.latest_filing?.url && isSafeHttpUrl(snap.latest_10k.url)}
@@ -754,6 +761,47 @@
         </div>
       </section>
 
+      <section class="drivers-section">
+        {#if !store.showDrivers}
+          <button
+            class="drivers-toggle"
+            onclick={() => (store.showDrivers = true)}
+          >
+            + Qualitative Notes (Tailwinds &amp; Headwinds for Sales, Margin &amp; Exit Multiple)
+          </button>
+        {:else}
+          <div class="section-bar">
+            <h3>Qualitative Notes (Tailwinds &amp; Headwinds)</h3>
+            <button class="btn-sm" onclick={() => (store.showDrivers = false)}>
+              Collapse
+            </button>
+          </div>
+          {#key `${snap.ticker}:${store.workspace.analysis.updated_at}`}
+            <div class="drivers-grid">
+              <DriverCard
+                title="Sales Growth"
+                metric={`Avg ${growthPct.toFixed(1)}%/yr`}
+                notes={draft.sales_growth_notes}
+                onchange={(n) => store.setDriverNotes("sales_growth_notes", n)}
+              />
+              <DriverCard
+                title="Net Profit Margin"
+                metric={`Avg ${npmPct.toFixed(1)}%`}
+                notes={draft.npm_notes}
+                onchange={(n) => store.setDriverNotes("npm_notes", n)}
+              />
+              <DriverCard
+                title="Exit Multiple"
+                metric={`${exitYear} ${formatMultiple(draft.assumptions.exit_multiple)}`}
+                notes={draft.exit_multiple_notes}
+                onchange={(n) =>
+                  store.setDriverNotes("exit_multiple_notes", n)}
+              />
+            </div>
+          {/key}
+        {/if}
+      </section>
+
       <section class="two-col">
         <ProjectionChart snapshot={snap} {valuation} {baseYear} />
         <SensitivityTable
@@ -879,47 +927,6 @@
             </table>
           {/if}
         </div>
-      </section>
-
-      <section class="drivers-section">
-        {#if !store.showDrivers}
-          <button
-            class="drivers-toggle"
-            onclick={() => (store.showDrivers = true)}
-          >
-            + Qualitative Notes (Tailwinds &amp; Headwinds)
-          </button>
-        {:else}
-          <div class="section-bar">
-            <h3>Qualitative Notes (Tailwinds &amp; Headwinds)</h3>
-            <button class="btn-sm" onclick={() => (store.showDrivers = false)}>
-              Collapse
-            </button>
-          </div>
-          {#key `${snap.ticker}:${store.workspace.analysis.updated_at}`}
-            <div class="drivers-grid">
-              <DriverCard
-                title="Sales Growth"
-                metric={`Avg ${growthPct.toFixed(1)}%/yr`}
-                notes={draft.sales_growth_notes}
-                onchange={(n) => store.setDriverNotes("sales_growth_notes", n)}
-              />
-              <DriverCard
-                title="Net Profit Margin"
-                metric={`Avg ${npmPct.toFixed(1)}%`}
-                notes={draft.npm_notes}
-                onchange={(n) => store.setDriverNotes("npm_notes", n)}
-              />
-              <DriverCard
-                title="Exit Multiple"
-                metric={`${exitYear} ${formatMultiple(draft.assumptions.exit_multiple)}`}
-                notes={draft.exit_multiple_notes}
-                onchange={(n) =>
-                  store.setDriverNotes("exit_multiple_notes", n)}
-              />
-            </div>
-          {/key}
-        {/if}
       </section>
     </main>
   {:else}
