@@ -56,12 +56,14 @@ impl TickerAnalysis {
     }
 
     pub fn default_from_snapshot(snapshot: &CompanySnapshot, horizon: usize) -> Self {
-        let growth = round_to(
-            snapshot.historical_sales_cagr.unwrap_or(0.08).clamp(-0.10, 0.25),
-            3,
-        );
-        let npm = round_to(snapshot.latest_npm.clamp(-0.50, 0.70), 3);
-        let fcf_margin = round_to(snapshot.median_fcf_margin.clamp(-0.50, 0.70), 3);
+        let growth = 0.0;
+        let latest_q_npm = snapshot
+            .quarterly_history
+            .last()
+            .map(|q| q.net_profit_margin)
+            .unwrap_or(snapshot.latest_npm);
+        let npm = round_to(latest_q_npm.clamp(-0.50, 0.70), 3);
+        let fcf_margin = round_to(npm / 4.0, 3);
         let exit_multiple = round_to(
             snapshot.current_pe.map(|pe| pe.clamp(10.0, 28.0)).unwrap_or(18.0),
             1,
@@ -332,6 +334,9 @@ mod tests {
 
         store.save_snapshot(&snap).unwrap();
         let default = TickerAnalysis::default_from_snapshot(&snap, 5);
+        assert_eq!(default.input.assumptions.years[0].sales_growth, 0.0);
+        assert!((default.input.assumptions.years[0].net_profit_margin - 0.359).abs() < 1e-9);
+        assert!((default.input.assumptions.years[0].fcf_margin - 0.090).abs() < 1e-9);
         store.insert_analysis_if_absent(&default).unwrap();
 
         let mut custom = default.clone();
