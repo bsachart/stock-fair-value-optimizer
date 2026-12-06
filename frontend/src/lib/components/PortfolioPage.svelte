@@ -58,6 +58,7 @@
   let result = $state<PortfolioOptimizeResponse | null>(null);
   let optimizedKey = $state<string | null>(null);
   let optimizing = $state(false);
+  let showCorrelations = $state(false);
   let errorMsg = $state<string | null>(null);
 
   const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
@@ -376,69 +377,78 @@
     </div>
   </section>
 
-  {#if result}
-    <FrontierChart assets={selectedAssets} {result} riskFreeRate={riskFreePct / 100} />
+  {#if selectedAssets.length >= 2}
+    <section class="drivers-section">
+      {#if !showCorrelations}
+        <button class="drivers-toggle" onclick={() => (showCorrelations = true)}>
+          + Pairwise Correlations (&rho; = {defaultCorr.toFixed(2)} default)
+        </button>
+      {:else}
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>Pairwise Correlations (&rho;)</h3>
+              <span class="sub">Symmetric &mdash; editing one cell updates its mirror</span>
+            </div>
+            <div class="corr-default">
+              <span class="sub">Default:</span>
+              <input
+                type="number"
+                class="inline-num"
+                step="0.05"
+                min="-0.95"
+                max="0.99"
+                bind:value={defaultCorr}
+                aria-label="Default pairwise correlation"
+              />
+              <button class="btn-sm" onclick={() => (corrs = {})}>Apply All</button>
+              <button class="btn-sm" onclick={() => (showCorrelations = false)}>Hide</button>
+            </div>
+          </div>
+          <div class="table-wrap-full">
+            <table class="num-table">
+              <thead>
+                <tr>
+                  <th>Asset</th>
+                  {#each selectedAssets as col (col.ticker)}
+                    <th>{col.ticker}</th>
+                  {/each}
+                </tr>
+              </thead>
+              <tbody>
+                {#each selectedAssets as rowA, i (rowA.ticker)}
+                  <tr>
+                    <td class="yr-label">{rowA.ticker}</td>
+                    {#each selectedAssets as colB, j (colB.ticker)}
+                      {#if i === j}
+                        <td class="diag-cell">1.00</td>
+                      {:else}
+                        <td>
+                          <input
+                            type="number"
+                            class="cell-input corr-input"
+                            step="0.05"
+                            min="-1"
+                            max="1"
+                            aria-label={`Correlation ${rowA.ticker}-${colB.ticker}`}
+                            value={corrOf(rowA.ticker, colB.ticker)}
+                            onchange={(e) => setCorr(rowA.ticker, colB.ticker, (e.currentTarget as HTMLInputElement).value)}
+                          />
+                        </td>
+                      {/if}
+                    {/each}
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      {/if}
+    </section>
   {/if}
 
-  {#if selectedAssets.length >= 2}
-    <section class="card">
-      <div class="card-head">
-        <div>
-          <h3>Pairwise Correlations (&rho;)</h3>
-          <span class="sub">Symmetric &mdash; editing one cell updates its mirror</span>
-        </div>
-        <div class="corr-default">
-          <span class="sub">Default:</span>
-          <input
-            type="number"
-            class="inline-num"
-            step="0.05"
-            min="-0.95"
-            max="0.99"
-            bind:value={defaultCorr}
-            aria-label="Default pairwise correlation"
-          />
-          <button class="btn-sm" onclick={() => (corrs = {})}>Apply All</button>
-        </div>
-      </div>
-      <div class="table-wrap-full">
-        <table class="num-table">
-          <thead>
-            <tr>
-              <th>Asset</th>
-              {#each selectedAssets as col (col.ticker)}
-                <th>{col.ticker}</th>
-              {/each}
-            </tr>
-          </thead>
-          <tbody>
-            {#each selectedAssets as rowA, i (rowA.ticker)}
-              <tr>
-                <td class="yr-label">{rowA.ticker}</td>
-                {#each selectedAssets as colB, j (colB.ticker)}
-                  {#if i === j}
-                    <td class="diag-cell">1.00</td>
-                  {:else}
-                    <td>
-                      <input
-                        type="number"
-                        class="cell-input corr-input"
-                        step="0.05"
-                        min="-1"
-                        max="1"
-                        aria-label={`Correlation ${rowA.ticker}-${colB.ticker}`}
-                        value={corrOf(rowA.ticker, colB.ticker)}
-                        onchange={(e) => setCorr(rowA.ticker, colB.ticker, (e.currentTarget as HTMLInputElement).value)}
-                      />
-                    </td>
-                  {/if}
-                {/each}
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    </section>
+  {#if result}
+    <FrontierChart assets={selectedAssets} {result} riskFreeRate={riskFreePct / 100} />
   {/if}
 </main>
 
