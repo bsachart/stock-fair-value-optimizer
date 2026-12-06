@@ -60,6 +60,7 @@
   let optimizing = $state(false);
   let showCorrelations = $state(false);
   let errorMsg = $state<string | null>(null);
+  let autoOptimized = false;
 
   const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
   const volOf = (t: string) => {
@@ -147,6 +148,14 @@
     }
   });
 
+  // Optimize once automatically on opening the Portfolio page.
+  $effect(() => {
+    if (!autoOptimized && selectedAssets.length > 0) {
+      autoOptimized = true;
+      void runOptimize();
+    }
+  });
+
   async function runOptimize() {
     if (selectedAssets.length === 0) {
       errorMsg = 'Select at least one stock with positive Present Equity Value.';
@@ -196,8 +205,7 @@
   <section class="wip-banner">
     <span class="wip-pill">WIP</span>
     <span>
-      <strong>Portfolio Optimizer (Work in Progress)</strong> &mdash; Starts at equal-weight
-      <code>1/N</code>. Expected return &mu; =
+      <strong>Portfolio Optimizer (Work in Progress)</strong> &mdash; Expected return &mu; =
       <code>(Present Equity / Market Cap)<sup>1/N</sup> &times; (1 + r) &minus; 1</code>.
       Volatilities (&sigma;) and correlations (&rho;) are manual for now (long-only).
     </span>
