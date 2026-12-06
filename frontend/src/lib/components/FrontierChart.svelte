@@ -153,6 +153,17 @@
       </circle>
     {/if}
 
+    <circle cx={sx(0)} cy={sy(riskFreeRate)} r="5" class="pt-rf">
+      <title>Risk-Free Cash: R_f = {formatPct(riskFreeRate)}</title>
+    </circle>
+    <text x={sx(0) + 8} y={sy(riskFreeRate) - 6} class="pt-lbl">Cash ({formatPct(riskFreeRate)})</text>
+
+    {#if result.all_cash_reason}
+      <text x={(LEFT + RIGHT) / 2} y={TOP + 22} text-anchor="middle" class="cash-note">
+        All selected stocks are below R_f &mdash; optimal portfolio is 100% Cash (no CML)
+      </text>
+    {/if}
+
     {#if !result.all_cash_reason}
       <circle cx={sx(result.tangency.volatility)} cy={sy(result.tangency.expected_return)} r="7" class="pt-tan">
         <title>
@@ -181,7 +192,9 @@
   .curve-kelly { fill: none; stroke: #34d399; stroke-width: 2.2; }
   .drop-line { stroke: #94a3b8; stroke-width: 1.2; stroke-dasharray: 2 3; opacity: 0.7; }
   .pt-asset { fill: #64748b; stroke: var(--surface); stroke-width: 1.5; }
+  .pt-rf { fill: #e2e8f0; stroke: #0f172a; stroke-width: 1.5; }
   .pt-lbl { fill: var(--muted); font-size: 10px; font-weight: 600; }
+  .cash-note { fill: #fde047; font-size: 11px; font-weight: 500; }
   .pt-tan { fill: #facc15; stroke: #0f172a; stroke-width: 2; }
   .pt-tgt { fill: #38bdf8; stroke: #0f172a; stroke-width: 2; }
   .pt-peak { fill: #34d399; stroke: #0f172a; stroke-width: 2; }

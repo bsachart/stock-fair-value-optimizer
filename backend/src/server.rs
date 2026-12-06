@@ -49,6 +49,7 @@ pub struct TickerSummary {
     pub fair_value_per_share: Option<f64>,
     pub upside_pct: Option<f64>,
     pub horizon: Option<usize>,
+    pub discount_rate: Option<f64>,
     pub source: String,
     pub updated_at: String,
 }
@@ -73,6 +74,7 @@ impl TickerWorkspace {
             fair_value_per_share: Some(self.valuation.fair_value_per_share),
             upside_pct: Some(self.valuation.upside_pct),
             horizon: Some(self.valuation.horizon),
+            discount_rate: Some(self.valuation.discount_rate),
             source: self.analysis.input.source.clone(),
             updated_at: self.analysis.updated_at.clone(),
         }
@@ -204,21 +206,22 @@ async fn list_tickers(State(state): State<AppState>) -> Result<Json<Vec<TickerSu
         let records = store.list_records()?;
         let mut out = Vec::with_capacity(records.len());
         for rec in records {
-            let (fair_eq, fv, upside, horizon, source) = match rec.analysis {
+            let (fair_eq, fv, upside, horizon, discount_rate, source) = match rec.analysis {
                 Some(a) => match evaluate(&rec.snapshot.baseline(), &a.input.assumptions) {
                     Ok(v) => (
                         Some(v.fair_equity_value),
                         Some(v.fair_value_per_share),
                         Some(v.upside_pct),
                         Some(v.horizon),
+                        Some(v.discount_rate),
                         a.input.source,
                     ),
                     Err(err) => {
                         eprintln!("saved analysis DCF error for {}: {err}", rec.snapshot.ticker);
-                        (None, None, None, None, a.input.source)
+                        (None, None, None, None, None, a.input.source)
                     }
                 },
-                None => (None, None, None, None, "snapshot".to_string()),
+                None => (None, None, None, None, None, "snapshot".to_string()),
             };
             out.push(TickerSummary {
                 ticker: rec.snapshot.ticker,
@@ -229,6 +232,7 @@ async fn list_tickers(State(state): State<AppState>) -> Result<Json<Vec<TickerSu
                 fair_value_per_share: fv,
                 upside_pct: upside,
                 horizon,
+                discount_rate,
                 source,
                 updated_at: rec.updated_at,
             });

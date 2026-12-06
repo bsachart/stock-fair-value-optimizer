@@ -150,6 +150,7 @@ export function createWorkspaceStore() {
             fair_value_per_share: ws.valuation.fair_value_per_share,
             upside_pct: ws.valuation.upside_pct,
             horizon: ws.valuation.horizon,
+            discount_rate: ws.valuation.discount_rate,
             source: ws.analysis.source,
             updated_at: ws.analysis.updated_at,
           }

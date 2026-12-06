@@ -175,6 +175,7 @@ const staticApi = {
             fair_value_per_share: valuation.fair_value_per_share,
             upside_pct: valuation.upside_pct,
             horizon: valuation.horizon,
+            discount_rate: valuation.discount_rate,
             source: saved.source,
             updated_at: saved.updated_at,
           };

@@ -71,7 +71,7 @@
     return typeof v === 'number' && Number.isFinite(v) ? v : defaultCorr;
   };
 
-  /** Annualized convergence CAGR: (Present Equity Value / Market Cap)^(1 / N) - 1. */
+  /** Total expected annual return: (Present Equity Value / Market Cap)^(1 / N) * (1 + r) - 1. */
   function expectedReturnOf(t: TickerSummary): number | null {
     if (
       t.fair_equity_value === null ||
@@ -82,8 +82,9 @@
     ) {
       return null;
     }
-    const r = Math.pow(t.fair_equity_value / t.market_cap_m, 1 / t.horizon) - 1;
-    return Number.isFinite(r) ? r : null;
+    const r = t.discount_rate ?? 0.10;
+    const mu = Math.pow(t.fair_equity_value / t.market_cap_m, 1 / t.horizon) * (1 + r) - 1;
+    return Number.isFinite(mu) ? mu : null;
   }
 
   const rows = $derived(
@@ -195,7 +196,8 @@
     <span class="wip-pill">WIP</span>
     <span>
       <strong>Portfolio Optimizer (Work in Progress)</strong> &mdash; Starts at equal-weight
-      <code>1/N</code>. Expected return &mu; = <code>(Present Equity / Market Cap)<sup>1/N</sup> &minus; 1</code>.
+      <code>1/N</code>. Expected return &mu; =
+      <code>(Present Equity / Market Cap)<sup>1/N</sup> &times; (1 + r) &minus; 1</code>.
       Volatilities (&sigma;) and correlations (&rho;) are manual for now (long-only).
     </span>
   </section>
