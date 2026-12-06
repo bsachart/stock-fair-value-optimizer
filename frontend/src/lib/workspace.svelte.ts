@@ -1,4 +1,4 @@
-import { api, baselineOf, isStaticMode } from './api';
+import { api, baselineOf } from './api';
 import type { AnalysisInput } from './types/AnalysisInput';
 import type { Assumptions } from './types/Assumptions';
 import type { DriverNotes } from './types/DriverNotes';
@@ -19,10 +19,7 @@ const DEFAULT_SLIDER_BOUNDS: SliderBounds = {
   discount_rate: [4, 25],
 };
 
-const SAVE_DEBOUNCE_MS = 160;
-const STATIC_SAVE_DEBOUNCE_MS = 30;
-const PREVIEW_DEBOUNCE_MS = 50;
-const NOTES_DEBOUNCE_MS = 600;
+const EVAL_DEBOUNCE_MS = 35;
 
 export function avgOf(a: Assumptions, pick: (y: Assumptions['years'][number]) => number): number {
   if (a.years.length === 0) return 0;
@@ -60,8 +57,8 @@ function computeSliderBounds(a: Assumptions): SliderBounds {
 }
 
 /**
- * Deep state controller owning ticker loading, assumption validation,
- * single-flight serialized auto-save, and live valuation updates.
+ * Deep state controller backed by synchronous localStorage persistence
+ * and stateless DCF evaluation (local Rust API or in-browser Rust WASM).
  */
 export function createWorkspaceStore() {
   let tickers = $state<TickerSummary[]>([]);
@@ -74,39 +71,21 @@ export function createWorkspaceStore() {
 
   let fetching = $state(false);
   let loadingTicker = $state<string | null>(null);
-  let deletingTickers = $state<Record<string, boolean>>({});
-  let saveState = $state<'saved' | 'saving' | 'error'>('saved');
   let errorMsg = $state<string | null>(null);
   let showDrivers = $state(false);
 
   let loadController: AbortController | null = null;
   let listController: AbortController | null = null;
-  let previewController: AbortController | null = null;
+  let evalController: AbortController | null = null;
+  let evalTimer: ReturnType<typeof setTimeout> | null = null;
   let workspaceSeq = 0;
-  let previewSeq = 0;
-
-  // Single-flight serialized save queue: never aborts an in-flight write, preventing out-of-order overwrites.
-  let saveTimer: ReturnType<typeof setTimeout> | null = null;
-  let previewTimer: ReturnType<typeof setTimeout> | null = null;
-  let saveInFlight = false;
-  let pendingSnapshot: { ticker: string; payload: AnalysisInput } | null = null;
-
-  function clearTimers() {
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-    }
-    if (previewTimer) {
-      clearTimeout(previewTimer);
-      previewTimer = null;
-    }
-  }
+  let evalSeq = 0;
 
   function destroy() {
-    clearTimers();
+    if (evalTimer) clearTimeout(evalTimer);
     loadController?.abort();
     listController?.abort();
-    previewController?.abort();
+    evalController?.abort();
   }
 
   function expandBound(key: SliderKey, val: number) {
@@ -121,9 +100,13 @@ export function createWorkspaceStore() {
   }
 
   function hydrate(ws: TickerWorkspace) {
-    previewSeq++;
-    previewController?.abort();
-    previewController = null;
+    if (evalTimer) {
+      clearTimeout(evalTimer);
+      evalTimer = null;
+    }
+    evalSeq++;
+    evalController?.abort();
+    evalController = null;
 
     workspace = ws;
     valuation = ws.valuation;
@@ -134,25 +117,21 @@ export function createWorkspaceStore() {
     sliderBounds = computeSliderBounds(analysisInput.assumptions);
     showDrivers = hasAnyDriverNotes(analysisInput);
     hydrationSeq++;
-    saveState = 'saved';
     errorMsg = null;
   }
 
-  function updateChip(ws: TickerWorkspace) {
-    const ticker = ws.snapshot.ticker;
+  function syncChip(ticker: string, val: Valuation, updatedAt: string, source: string) {
     tickers = tickers.map((t) =>
       t.ticker === ticker
         ? {
             ...t,
-            current_price: ws.snapshot.current_price,
-            market_cap_m: ws.snapshot.market_cap_m,
-            fair_equity_value: ws.valuation.fair_equity_value,
-            fair_value_per_share: ws.valuation.fair_value_per_share,
-            upside_pct: ws.valuation.upside_pct,
-            horizon: ws.valuation.horizon,
-            discount_rate: ws.valuation.discount_rate,
-            source: ws.analysis.source,
-            updated_at: ws.analysis.updated_at,
+            fair_equity_value: val.fair_equity_value,
+            fair_value_per_share: val.fair_value_per_share,
+            upside_pct: val.upside_pct,
+            horizon: val.horizon,
+            discount_rate: val.discount_rate,
+            source,
+            updated_at: updatedAt,
           }
         : t
     );
@@ -175,25 +154,7 @@ export function createWorkspaceStore() {
     }
   }
 
-  function enqueueSave() {
-    if (!workspace || !draft) return;
-    pendingSnapshot = {
-      ticker: workspace.snapshot.ticker,
-      payload: { ...$state.snapshot(draft), source: 'human' },
-    };
-    void drainSaveQueue();
-  }
-
-  function flushOutgoingSave() {
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-      enqueueSave();
-    }
-  }
-
   async function openTicker(ticker: string) {
-    flushOutgoingSave();
     loadController?.abort();
     const controller = new AbortController();
     loadController = controller;
@@ -214,7 +175,6 @@ export function createWorkspaceStore() {
   async function fetchTicker(rawTicker: string): Promise<boolean> {
     const sym = rawTicker.trim().toUpperCase();
     if (!sym) return false;
-    flushOutgoingSave();
     loadController?.abort();
     const controller = new AbortController();
     loadController = controller;
@@ -237,113 +197,57 @@ export function createWorkspaceStore() {
   }
 
   async function deleteTicker(ticker: string) {
-    if (deletingTickers[ticker]) return;
-    deletingTickers = { ...deletingTickers, [ticker]: true };
     const isActive = workspace?.snapshot.ticker === ticker;
+    api.deleteTickerLocal(ticker);
     if (isActive) {
-      clearTimers();
-      pendingSnapshot = null;
+      if (evalTimer) clearTimeout(evalTimer);
       loadController?.abort();
+      workspaceSeq++;
+      workspace = null;
+      valuation = null;
+      sensitivity = null;
+      draft = null;
     }
-    const seq = isActive ? ++workspaceSeq : workspaceSeq;
-    try {
-      await api.deleteTicker(ticker);
-      if (isActive && seq === workspaceSeq) {
-        workspace = null;
-        valuation = null;
-        sensitivity = null;
-        draft = null;
-        saveState = 'saved';
-      }
-      await refreshList(isActive);
-    } catch (e) {
-      errorMsg = e instanceof Error ? e.message : String(e);
-    } finally {
-      const next = { ...deletingTickers };
-      delete next[ticker];
-      deletingTickers = next;
-    }
+    await refreshList(isActive);
   }
 
-  function schedulePreview() {
-    if (previewTimer) clearTimeout(previewTimer);
-    previewTimer = setTimeout(runPreview, PREVIEW_DEBOUNCE_MS);
-  }
-
-  async function runPreview() {
+  function persistAndEvaluate(recomputeDcf = true) {
     if (!workspace || !draft) return;
     const activeTicker = workspace.snapshot.ticker;
-    const seq = ++previewSeq;
-    previewController?.abort();
-    const controller = new AbortController();
-    previewController = controller;
+    const payload: AnalysisInput = { ...$state.snapshot(draft), source: 'human' };
+    draft.source = 'human';
+    const saved = api.saveAnalysisLocal(activeTicker, payload);
+    workspace = { ...workspace, analysis: saved };
 
-    try {
-      const res = await api.evaluateDcf(
-        { baseline: baselineOf(workspace.snapshot), assumptions: $state.snapshot(draft.assumptions) },
-        controller.signal
-      );
-      if (seq === previewSeq && workspace?.snapshot.ticker === activeTicker) {
-        valuation = res.valuation;
-        sensitivity = res.sensitivity;
-      }
-    } catch (e) {
-      if (e instanceof DOMException && e.name === 'AbortError') return;
-      if (seq === previewSeq && workspace?.snapshot.ticker === activeTicker) {
-        errorMsg = e instanceof Error ? e.message : String(e);
-      }
-    }
-  }
+    if (!recomputeDcf) return;
 
-  function scheduleSave(delayMs = SAVE_DEBOUNCE_MS, runFastPreview = true) {
-    if (!workspace || !draft) return;
-    saveState = 'saving';
-    // In static mode, updateAnalysis runs WASM + localStorage directly (~1ms), so skip duplicate preview pass.
-    if (runFastPreview && !isStaticMode) {
-      schedulePreview();
-    }
-    const effectiveDelay = isStaticMode && runFastPreview ? STATIC_SAVE_DEBOUNCE_MS : delayMs;
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      saveTimer = null;
-      enqueueSave();
-    }, effectiveDelay);
-  }
+    if (evalTimer) clearTimeout(evalTimer);
+    evalTimer = setTimeout(async () => {
+      evalTimer = null;
+      if (!workspace || !draft || workspace.snapshot.ticker !== activeTicker) return;
+      const seq = ++evalSeq;
+      evalController?.abort();
+      const controller = new AbortController();
+      evalController = controller;
 
-  async function drainSaveQueue() {
-    if (saveInFlight || !pendingSnapshot) return;
-    const job = pendingSnapshot;
-    pendingSnapshot = null;
-    saveInFlight = true;
-
-    try {
-      const ws = await api.updateAnalysis(job.ticker, job.payload);
-      updateChip(ws);
-      if (workspace?.snapshot.ticker === job.ticker) {
-        workspace = { ...workspace, analysis: ws.analysis };
-        if (!pendingSnapshot && !saveTimer) {
-          valuation = ws.valuation;
-          sensitivity = ws.sensitivity;
-          if (draft) draft.source = ws.analysis.source;
-          saveState = 'saved';
+      try {
+        const res = await api.evaluateDcf(
+          { baseline: baselineOf(workspace.snapshot), assumptions: $state.snapshot(draft.assumptions) },
+          controller.signal
+        );
+        if (seq === evalSeq && workspace?.snapshot.ticker === activeTicker) {
+          valuation = res.valuation;
+          sensitivity = res.sensitivity;
+          syncChip(activeTicker, res.valuation, saved.updated_at, saved.source);
           errorMsg = null;
         }
+      } catch (e) {
+        if (e instanceof DOMException && e.name === 'AbortError') return;
+        if (seq === evalSeq && workspace?.snapshot.ticker === activeTicker) {
+          errorMsg = e instanceof Error ? e.message : String(e);
+        }
       }
-    } catch (e) {
-      if (workspace?.snapshot.ticker === job.ticker) {
-        saveState = 'error';
-        errorMsg = e instanceof Error ? e.message : String(e);
-      }
-    } finally {
-      saveInFlight = false;
-      if (pendingSnapshot) void drainSaveQueue();
-    }
-  }
-
-  function retrySave() {
-    if (!workspace || !draft) return;
-    saveState = 'saving';
-    enqueueSave();
+    }, EVAL_DEBOUNCE_MS);
   }
 
   function setHorizon(nextN: number): boolean {
@@ -361,7 +265,7 @@ export function createWorkspaceStore() {
     } else {
       years.length = clamped;
     }
-    scheduleSave();
+    persistAndEvaluate(true);
     return true;
   }
 
@@ -369,7 +273,7 @@ export function createWorkspaceStore() {
     if (!draft || !Number.isFinite(pct) || pct <= -100) return false;
     draft.assumptions.discount_rate = pct / 100;
     if (typed) expandBound('discount_rate', pct);
-    scheduleSave();
+    persistAndEvaluate(true);
     return true;
   }
 
@@ -377,7 +281,7 @@ export function createWorkspaceStore() {
     if (!draft || !Number.isFinite(mult) || mult < 0) return false;
     draft.assumptions.exit_multiple = mult;
     if (typed) expandBound('exit_multiple', mult);
-    scheduleSave();
+    persistAndEvaluate(true);
     return true;
   }
 
@@ -386,7 +290,7 @@ export function createWorkspaceStore() {
     const rate = pct / 100;
     for (const yr of draft.assumptions.years) yr[field] = rate;
     if (typed) expandBound(field, pct);
-    scheduleSave();
+    persistAndEvaluate(true);
     return true;
   }
 
@@ -401,7 +305,7 @@ export function createWorkspaceStore() {
       return false;
     }
     draft.assumptions.years[index][field] = pct / 100;
-    scheduleSave();
+    persistAndEvaluate(true);
     return true;
   }
 
@@ -412,7 +316,7 @@ export function createWorkspaceStore() {
       const avg = Number(avgOf(draft.assumptions, (y) => y[field]).toFixed(4));
       for (const yr of draft.assumptions.years) yr[field] = avg;
     }
-    scheduleSave();
+    persistAndEvaluate(true);
   }
 
   function setDriverNotes(
@@ -421,7 +325,7 @@ export function createWorkspaceStore() {
   ) {
     if (!draft) return;
     draft[key] = notes;
-    scheduleSave(NOTES_DEBOUNCE_MS, false);
+    persistAndEvaluate(false);
   }
 
   function resetToPrefill() {
@@ -429,7 +333,30 @@ export function createWorkspaceStore() {
     const prefilled = $state.snapshot(draft.prefilled_assumptions);
     draft.assumptions = prefilled;
     sliderBounds = computeSliderBounds(prefilled);
-    scheduleSave(STATIC_SAVE_DEBOUNCE_MS, true);
+    persistAndEvaluate(true);
+  }
+
+  function exportBackup() {
+    const blob = new Blob([api.exportBackupJson()], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'fairvalue-backup.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function importBackup(file: File) {
+    try {
+      const text = await file.text();
+      api.importBackupJson(text);
+      const currentTicker = workspace?.snapshot.ticker;
+      await refreshList(!currentTicker);
+      if (currentTicker) await openTicker(currentTicker);
+      errorMsg = null;
+    } catch (e) {
+      errorMsg = e instanceof Error ? e.message : String(e);
+    }
   }
 
   return {
@@ -442,8 +369,6 @@ export function createWorkspaceStore() {
     get hydrationSeq() { return hydrationSeq; },
     get fetching() { return fetching; },
     get loadingTicker() { return loadingTicker; },
-    get deletingTickers() { return deletingTickers; },
-    get saveState() { return saveState; },
     get errorMsg() { return errorMsg; },
     get showDrivers() { return showDrivers; },
     set showDrivers(v: boolean) { showDrivers = v; },
@@ -451,7 +376,6 @@ export function createWorkspaceStore() {
     openTicker,
     fetchTicker,
     deleteTicker,
-    retrySave,
     setHorizon,
     setDiscountRate,
     setExitMultiple,
@@ -460,6 +384,8 @@ export function createWorkspaceStore() {
     flattenAllYears,
     setDriverNotes,
     resetToPrefill,
+    exportBackup,
+    importBackup,
     destroy,
   };
 }

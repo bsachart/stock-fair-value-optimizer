@@ -193,6 +193,21 @@ input[type='number']::-webkit-outer-spin-button {
   color: var(--neg);
 }
 
+.appbar-right {
+  margin-left: auto;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+.backup-btns {
+  display: inline-flex;
+  gap: 0.35rem;
+}
+.sr-only {
+  display: none;
+}
+
 .fetch-form {
   flex-shrink: 0;
   display: flex;

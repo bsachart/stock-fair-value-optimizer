@@ -106,13 +106,7 @@
       {#if draft.prefilled_assumptions}
         <button class="btn-link" onclick={store.resetToPrefill}>Reset</button>
       {/if}
-      {#if store.saveState === 'error'}
-        <button class="save-err" onclick={store.retrySave}>Retry save</button>
-      {:else}
-        <span class={`save-text ${store.saveState}`}>
-          {store.saveState === 'saving' ? 'Saving...' : 'Saved'}
-        </span>
-      {/if}
+      <span class="save-text saved">Saved locally</span>
     </div>
   </div>
 

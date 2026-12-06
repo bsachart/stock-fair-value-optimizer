@@ -10,14 +10,11 @@ use fairvalue::dcf::{
     Assumptions, CompanyBaseline, DEFAULT_DISCOUNT_RATE, DEFAULT_HORIZON, SensitivityGrid,
     Valuation, YearAssumption, default_sensitivity, evaluate,
 };
-use fairvalue::edgar::{CompanySnapshot, fetch_snapshot, normalize_ticker};
-use fairvalue::server::{AppState, build_router, validate_workspace};
-use fairvalue::store::{AnalysisInput, Store, TickerAnalysis};
-
-const DEFAULT_DB: &str = "data/fairvalue.db";
+use fairvalue::edgar::{CompanySnapshot, fetch_snapshot};
+use fairvalue::server::{AppState, TickerWorkspace, build_router};
 
 #[derive(Parser)]
-#[command(name = "fairvalue", about = "US equity DCF CLI, SEC EDGAR fetcher, and local web UI")]
+#[command(name = "fairvalue", about = "US equity DCF CLI, SEC EDGAR fetcher, and stateless web UI")]
 struct Cli {
     #[command(subcommand)]
     command: Cmd,
@@ -27,43 +24,26 @@ struct Cli {
 enum Cmd {
     /// Compute deterministic equity DCF fair value from explicit numbers.
     Dcf(DcfArgs),
-    /// Fetch SEC EDGAR quarterly/annual fundamentals and Yahoo Finance price, saving to SQLite.
+    /// Fetch SEC EDGAR quarterly/annual fundamentals and Yahoo Finance price.
     Fetch {
         ticker: String,
-        #[arg(long, default_value = DEFAULT_DB)]
-        db: PathBuf,
         #[arg(long)]
         json: bool,
     },
-    /// Import prefilled assumptions and tailwinds/headwinds JSON for a fetched ticker.
-    ImportAnalysis {
-        ticker: String,
-        #[arg(long)]
-        file: PathBuf,
-        #[arg(long, default_value = DEFAULT_DB)]
-        db: PathBuf,
-    },
-    /// Start the local Axum JSON API and Svelte UI server.
+    /// Start the stateless local Axum API and Svelte UI server.
     Serve {
         #[arg(long, default_value_t = 3000)]
         port: u16,
-        #[arg(long, default_value = DEFAULT_DB)]
-        db: PathBuf,
         #[arg(long, default_value = "frontend/dist")]
         static_dir: PathBuf,
     },
     /// Export static JSON data (`index.json` + `tickers/*.json`) for GitHub Pages deployment.
     ExportStatic {
-        /// Comma-separated watchlist tickers to fetch live (ignored when `--from-db` is set).
+        /// Comma-separated watchlist tickers to fetch live.
         #[arg(long, default_value = "RDDT,AAPL,INTC,MSFT,NVDA,GOOGL,META,AMZN")]
         tickers: String,
         #[arg(long, default_value = "frontend/public/data")]
         out: PathBuf,
-        #[arg(long, default_value = DEFAULT_DB)]
-        db: PathBuf,
-        /// Export tickers already saved in SQLite without hitting SEC EDGAR / Yahoo Finance.
-        #[arg(long)]
-        from_db: bool,
     },
 }
 
@@ -116,12 +96,9 @@ async fn main() -> ExitCode {
 async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     match cli.command {
         Cmd::Dcf(args) => run_dcf(args),
-        Cmd::Fetch { ticker, db, json } => run_fetch(&ticker, &db, json).await,
-        Cmd::ImportAnalysis { ticker, file, db } => run_import(&ticker, &file, &db),
-        Cmd::Serve { port, db, static_dir } => run_serve(port, &db, static_dir).await,
-        Cmd::ExportStatic { tickers, out, db, from_db } => {
-            run_export_static(&tickers, &out, &db, from_db).await
-        }
+        Cmd::Fetch { ticker, json } => run_fetch(&ticker, json).await,
+        Cmd::Serve { port, static_dir } => run_serve(port, static_dir).await,
+        Cmd::ExportStatic { tickers, out } => run_export_static(&tickers, &out).await,
     }
 }
 
@@ -148,20 +125,22 @@ fn run_dcf(args: DcfArgs) -> Result<(), Box<dyn Error>> {
     let ticker = args.ticker.trim().to_uppercase();
 
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&DcfCliOutput { ticker, valuation, sensitivity })?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&DcfCliOutput {
+                ticker,
+                valuation,
+                sensitivity,
+            })?
+        );
     } else {
         print_dcf(&ticker, &valuation, &sensitivity);
     }
     Ok(())
 }
 
-async fn run_fetch(ticker: &str, db: &Path, json: bool) -> Result<(), Box<dyn Error>> {
+async fn run_fetch(ticker: &str, json: bool) -> Result<(), Box<dyn Error>> {
     let snapshot = fetch_snapshot(ticker, &sec_user_agent()?).await?;
-    let store = Store::open(db)?;
-    store.save_snapshot(&snapshot)?;
-    let default = TickerAnalysis::default_from_snapshot(&snapshot, DEFAULT_HORIZON);
-    store.insert_analysis_if_absent(&default)?;
-
     if json {
         println!("{}", serde_json::to_string_pretty(&snapshot)?);
     } else {
@@ -170,105 +149,58 @@ async fn run_fetch(ticker: &str, db: &Path, json: bool) -> Result<(), Box<dyn Er
     Ok(())
 }
 
-fn run_import(ticker: &str, file: &Path, db: &Path) -> Result<(), Box<dyn Error>> {
-    let sym = normalize_ticker(ticker)?;
-    let raw = std::fs::read_to_string(file)?;
-    let input: AnalysisInput = serde_json::from_str(&raw)?;
-    if input.source.trim().is_empty() {
-        return Err("analysis JSON `source` must be non-empty".into());
-    }
-
-    let store = Store::open(db)?;
-    let snap = store
-        .get_snapshot(&sym)?
-        .ok_or_else(|| format!("ticker `{sym}` not found; run `fairvalue fetch {sym}` first"))?;
-
-    let analysis = TickerAnalysis::from_input(snap.ticker.clone(), input);
-    let ws = validate_workspace(snap, analysis, true)?;
-    store.save_analysis(&ws.analysis)?;
-
-    println!(
-        "Saved {} ({}) -> Fair Value {:.2} vs {:.2} ({:+.1}%)",
-        ws.snapshot.ticker,
-        ws.analysis.input.source,
-        ws.valuation.fair_value_per_share,
-        ws.valuation.current_price,
-        ws.valuation.upside_pct * 100.0
-    );
-    Ok(())
-}
-
-async fn run_serve(port: u16, db: &Path, static_dir: PathBuf) -> Result<(), Box<dyn Error>> {
-    let store = Store::open(db)?;
-    let static_opt = if static_dir.is_dir() {
-        Some(static_dir.clone())
-    } else {
-        eprintln!(
-            "warning: static dir `{}` not found; serving API only (run `cd frontend && npm run build`)",
-            static_dir.display()
-        );
-        None
-    };
-
-    let app = build_router(AppState::new(store, optional_sec_user_agent()), static_opt);
+async fn run_serve(port: u16, static_dir: PathBuf) -> Result<(), Box<dyn Error>> {
+    let ua = std::env::var("SEC_USER_AGENT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let static_opt = static_dir.is_dir().then_some(static_dir);
+    let app = build_router(AppState::new(ua.clone()), static_opt.clone());
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("fairvalue listening on http://{addr} (db: {})", db.display());
+
+    println!("Fair Value server listening on http://{addr}");
+    if ua.is_none() {
+        println!("Note: SEC_USER_AGENT is not set; live fetching is disabled.");
+    }
+    if static_opt.is_none() {
+        println!("Note: frontend/dist not found; run `cd frontend && npm run build` for the UI.");
+    }
     axum::serve(listener, app).await?;
     Ok(())
 }
 
-async fn run_export_static(
-    tickers_csv: &str,
-    out_dir: &Path,
-    db: &Path,
-    from_db: bool,
-) -> Result<(), Box<dyn Error>> {
+async fn run_export_static(tickers_csv: &str, out_dir: &Path) -> Result<(), Box<dyn Error>> {
     let tickers_dir = out_dir.join("tickers");
     std::fs::create_dir_all(&tickers_dir)?;
 
+    let ua = sec_user_agent()?;
+    let symbols: Vec<&str> = tickers_csv
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+
     let mut workspaces = Vec::new();
-    if from_db {
-        let store = Store::open(db)?;
-        for rec in store.list_records()? {
-            let analysis = rec.analysis.unwrap_or_else(|| {
-                TickerAnalysis::default_from_snapshot(&rec.snapshot, DEFAULT_HORIZON)
-            });
-            match validate_workspace(rec.snapshot, analysis, false) {
-                Ok(ws) => workspaces.push(ws),
-                Err(err) => eprintln!("skipping invalid DB record: {err}"),
-            }
+    for (idx, raw) in symbols.iter().enumerate() {
+        if idx > 0 {
+            // Respect SEC EDGAR rate limits (<= 10 req/s).
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
-    } else {
-        let ua = sec_user_agent()?;
-        let symbols: Vec<&str> = tickers_csv
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
-        for (idx, raw) in symbols.iter().enumerate() {
-            if idx > 0 {
-                // Respect SEC EDGAR rate limits (<= 10 req/s).
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            }
-            match fetch_snapshot(raw, &ua).await {
-                Ok(snapshot) => {
-                    let analysis = TickerAnalysis::default_from_snapshot(&snapshot, DEFAULT_HORIZON);
-                    match validate_workspace(snapshot, analysis, false) {
-                        Ok(ws) => {
-                            println!(
-                                "Exported {} -> Present Equity Value ${:.1}B vs Market Cap ${:.1}B",
-                                ws.snapshot.ticker,
-                                ws.valuation.fair_equity_value / 1e3,
-                                ws.snapshot.market_cap_m / 1e3,
-                            );
-                            workspaces.push(ws);
-                        }
-                        Err(err) => eprintln!("warning: valuation failed for {raw}: {err}"),
-                    }
+        match fetch_snapshot(raw, &ua).await {
+            Ok(snapshot) => match TickerWorkspace::from_snapshot(snapshot) {
+                Ok(ws) => {
+                    println!(
+                        "Exported {} -> Present Equity Value ${:.1}B vs Market Cap ${:.1}B",
+                        ws.snapshot.ticker,
+                        ws.valuation.fair_equity_value / 1e3,
+                        ws.snapshot.market_cap_m / 1e3,
+                    );
+                    workspaces.push(ws);
                 }
-                Err(err) => eprintln!("warning: failed to fetch {raw}: {err}"),
-            }
+                Err(err) => eprintln!("warning: valuation failed for {raw}: {err}"),
+            },
+            Err(err) => eprintln!("warning: failed to fetch {raw}: {err}"),
         }
     }
 
@@ -288,24 +220,28 @@ async fn run_export_static(
     Ok(())
 }
 
-fn optional_sec_user_agent() -> Option<String> {
+fn sec_user_agent() -> Result<String, Box<dyn Error>> {
     std::env::var("SEC_USER_AGENT")
         .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "SEC_USER_AGENT env var is required (e.g. `FairValueApp you@example.com` in `.env`)"
+                .into()
+        })
 }
 
-fn sec_user_agent() -> Result<String, Box<dyn Error>> {
-    optional_sec_user_agent().ok_or_else(|| {
-        "SEC_USER_AGENT is not set; add `SEC_USER_AGENT=\"FairValueApp you@example.com\"` to .env"
-            .into()
-    })
-}
-
-fn parse_schedule(flag: &str, raw: &str) -> Result<Vec<f64>, String> {
-    raw.split(',')
-        .map(|s| s.trim().parse::<f64>().map_err(|_| format!("invalid float `{}` in --{flag}", s.trim())))
-        .collect()
+fn parse_schedule(name: &str, raw: &str) -> Result<Vec<f64>, String> {
+    let vals: Result<Vec<f64>, _> = raw
+        .split(',')
+        .map(|s| s.trim().parse::<f64>().map_err(|_| format!("invalid `{name}` value: `{s}`")))
+        .collect();
+    let vals = vals?;
+    if vals.is_empty() {
+        Err(format!("`{name}` must not be empty"))
+    } else {
+        Ok(vals)
+    }
 }
 
 fn build_schedule(
@@ -419,10 +355,10 @@ mod tests {
 
     #[test]
     fn schedule_parsing_and_matching() {
-        assert_eq!(parse_schedule("npm", "0.2, 0.25").unwrap(), vec![0.2, 0.25]);
-        let s = build_schedule(&[0.10, 0.08], &[0.25], &[0.20], None).unwrap();
-        assert_eq!(s.len(), 2);
-        assert_eq!(s[1].fcf_margin, 0.20);
-        assert!(build_schedule(&[0.1, 0.2], &[0.1, 0.2, 0.3], &[0.1], None).is_err());
+        let yrs = build_schedule(&[0.08], &[0.20, 0.22], &[0.15, 0.18], None).unwrap();
+        assert_eq!(yrs.len(), 2);
+        assert_eq!(yrs[1].sales_growth, 0.08);
+        assert_eq!(yrs[1].fcf_margin, 0.18);
+        assert!(build_schedule(&[0.05, 0.06], &[0.1, 0.2, 0.3], &[0.1], None).is_err());
     }
 }

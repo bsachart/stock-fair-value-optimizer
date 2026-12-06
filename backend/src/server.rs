@@ -1,39 +1,90 @@
-//! Axum HTTP API, shared workspace validation, and static Svelte SPA serving.
+//! Stateless Axum HTTP API (SEC EDGAR/Yahoo proxy + DCF/portfolio math) and Svelte SPA serving.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::post;
 use axum::{Json, Router};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use ts_rs::TS;
 
 use crate::dcf::{
-    DEFAULT_HORIZON, DcfError, EvaluateRequest, EvaluateResponse, SensitivityGrid, Valuation,
-    default_sensitivity, evaluate,
+    Assumptions, DEFAULT_DISCOUNT_RATE, DEFAULT_HORIZON, DcfError, EvaluateRequest,
+    EvaluateResponse, SensitivityGrid, Valuation, default_sensitivity, evaluate,
 };
-use crate::edgar::{CompanySnapshot, EdgarError, fetch_snapshot, normalize_ticker};
+use crate::edgar::{CompanySnapshot, EdgarError, fetch_snapshot};
 use crate::portfolio::{
-    PortfolioError, PortfolioOptimizeRequest, PortfolioOptimizeResponse, optimize as optimize_portfolio_fn,
+    PortfolioError, PortfolioOptimizeRequest, PortfolioOptimizeResponse,
+    optimize as optimize_portfolio_fn,
 };
-use crate::store::{AnalysisInput, Store, StoreError, TickerAnalysis};
 
 #[derive(Clone)]
 pub struct AppState {
-    store: Arc<Store>,
     sec_user_agent: Option<String>,
 }
 
 impl AppState {
-    pub fn new(store: Store, sec_user_agent: Option<String>) -> Self {
+    pub fn new(sec_user_agent: Option<String>) -> Self {
+        Self { sec_user_agent }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DriverNotes {
+    pub tailwinds: Vec<String>,
+    pub headwinds: Vec<String>,
+    pub rationale: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AnalysisInput {
+    pub source: String,
+    pub assumptions: Assumptions,
+    pub prefilled_assumptions: Option<Assumptions>,
+    pub sales_growth_notes: DriverNotes,
+    pub npm_notes: DriverNotes,
+    pub exit_multiple_notes: DriverNotes,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TickerAnalysis {
+    pub ticker: String,
+    pub updated_at: String,
+    #[serde(flatten)]
+    pub input: AnalysisInput,
+}
+
+impl TickerAnalysis {
+    pub fn default_from_snapshot(snapshot: &CompanySnapshot, horizon: usize) -> Self {
+        let latest_q_npm = snapshot
+            .quarterly_history
+            .last()
+            .map(|q| q.net_profit_margin)
+            .unwrap_or(snapshot.latest_npm);
+        let npm = round_to(latest_q_npm.clamp(-0.50, 0.70), 3);
+        let fcf_margin = round_to(npm / 4.0, 3);
+        let assumptions = Assumptions::uniform(horizon.max(1), 0.0, npm, fcf_margin, 15.0)
+            .with_discount_rate(DEFAULT_DISCOUNT_RATE);
+
         Self {
-            store: Arc::new(store),
-            sec_user_agent,
+            ticker: snapshot.ticker.trim().to_uppercase(),
+            updated_at: Utc::now().to_rfc3339(),
+            input: AnalysisInput {
+                source: "default".to_string(),
+                prefilled_assumptions: Some(assumptions.clone()),
+                assumptions,
+                sales_growth_notes: DriverNotes::default(),
+                npm_notes: DriverNotes::default(),
+                exit_multiple_notes: DriverNotes::default(),
+            },
         }
     }
 }
@@ -64,6 +115,19 @@ pub struct TickerWorkspace {
 }
 
 impl TickerWorkspace {
+    pub fn from_snapshot(snapshot: CompanySnapshot) -> Result<Self, DcfError> {
+        let analysis = TickerAnalysis::default_from_snapshot(&snapshot, DEFAULT_HORIZON);
+        let baseline = snapshot.baseline();
+        let valuation = evaluate(&baseline, &analysis.input.assumptions)?;
+        let sensitivity = default_sensitivity(&baseline, &analysis.input.assumptions)?;
+        Ok(Self {
+            snapshot,
+            analysis,
+            valuation,
+            sensitivity,
+        })
+    }
+
     pub fn summary(&self) -> TickerSummary {
         TickerSummary {
             ticker: self.snapshot.ticker.clone(),
@@ -115,13 +179,6 @@ impl From<PortfolioError> for ApiError {
     }
 }
 
-impl From<StoreError> for ApiError {
-    fn from(e: StoreError) -> Self {
-        eprintln!("store error: {e}");
-        Self::Internal("internal database error".to_string())
-    }
-}
-
 impl From<EdgarError> for ApiError {
     fn from(e: EdgarError) -> Self {
         match e {
@@ -136,43 +193,17 @@ impl From<EdgarError> for ApiError {
     }
 }
 
-/// Validate active assumptions (and optional prefilled assumptions on write paths).
-pub fn validate_workspace(
-    snapshot: CompanySnapshot,
-    analysis: TickerAnalysis,
-    validate_prefill: bool,
-) -> Result<TickerWorkspace, DcfError> {
-    let baseline = snapshot.baseline();
-    if validate_prefill
-        && let Some(prefilled) = &analysis.input.prefilled_assumptions
-    {
-        evaluate(&baseline, prefilled)?;
-        default_sensitivity(&baseline, prefilled)?;
-    }
-    let valuation = evaluate(&baseline, &analysis.input.assumptions)?;
-    let sensitivity = default_sensitivity(&baseline, &analysis.input.assumptions)?;
-    Ok(TickerWorkspace {
-        snapshot,
-        analysis,
-        valuation,
-        sensitivity,
-    })
-}
-
 pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
     let cors = CorsLayer::new()
         .allow_origin([
             HeaderValue::from_static("http://localhost:5173"),
             HeaderValue::from_static("http://127.0.0.1:5173"),
         ])
-        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+        .allow_methods([Method::POST])
         .allow_headers([header::CONTENT_TYPE]);
 
     let api = Router::new()
-        .route("/api/tickers", get(list_tickers))
-        .route("/api/tickers/{ticker}/fetch", post(fetch_ticker))
-        .route("/api/tickers/{ticker}", get(get_ticker).delete(delete_ticker))
-        .route("/api/tickers/{ticker}/analysis", put(update_analysis))
+        .route("/api/fetch/{ticker}", post(fetch_ticker))
         .route("/api/dcf/evaluate", post(evaluate_dcf))
         .route("/api/portfolio/optimize", post(optimize_portfolio))
         .layer(cors)
@@ -187,62 +218,6 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
     }
 }
 
-async fn run_blocking<T, F>(f: F) -> Result<T, ApiError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, ApiError> + Send + 'static,
-{
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|e| {
-            eprintln!("blocking task join error: {e}");
-            ApiError::Internal("internal server error".to_string())
-        })?
-}
-
-async fn list_tickers(State(state): State<AppState>) -> Result<Json<Vec<TickerSummary>>, ApiError> {
-    let store = Arc::clone(&state.store);
-    let summaries = run_blocking(move || {
-        let records = store.list_records()?;
-        let mut out = Vec::with_capacity(records.len());
-        for rec in records {
-            let (fair_eq, fv, upside, horizon, discount_rate, source) = match rec.analysis {
-                Some(a) => match evaluate(&rec.snapshot.baseline(), &a.input.assumptions) {
-                    Ok(v) => (
-                        Some(v.fair_equity_value),
-                        Some(v.fair_value_per_share),
-                        Some(v.upside_pct),
-                        Some(v.horizon),
-                        Some(v.discount_rate),
-                        a.input.source,
-                    ),
-                    Err(err) => {
-                        eprintln!("saved analysis DCF error for {}: {err}", rec.snapshot.ticker);
-                        (None, None, None, None, None, a.input.source)
-                    }
-                },
-                None => (None, None, None, None, None, "snapshot".to_string()),
-            };
-            out.push(TickerSummary {
-                ticker: rec.snapshot.ticker,
-                company_name: rec.snapshot.company_name,
-                current_price: rec.snapshot.current_price,
-                market_cap_m: rec.snapshot.market_cap_m,
-                fair_equity_value: fair_eq,
-                fair_value_per_share: fv,
-                upside_pct: upside,
-                horizon,
-                discount_rate,
-                source,
-                updated_at: rec.updated_at,
-            });
-        }
-        Ok(out)
-    })
-    .await?;
-    Ok(Json(summaries))
-}
-
 async fn fetch_ticker(
     State(state): State<AppState>,
     Path(ticker): Path<String>,
@@ -252,79 +227,7 @@ async fn fetch_ticker(
         .as_deref()
         .ok_or(EdgarError::MissingUserAgent)?;
     let snapshot = fetch_snapshot(&ticker, ua).await?;
-    let store = Arc::clone(&state.store);
-    let ws = run_blocking(move || {
-        store.save_snapshot(&snapshot)?;
-        let default = TickerAnalysis::default_from_snapshot(&snapshot, DEFAULT_HORIZON);
-        store.insert_analysis_if_absent(&default)?;
-        let analysis = store.get_analysis(&snapshot.ticker)?.unwrap_or(default);
-        validate_workspace(snapshot, analysis, false).map_err(|e| {
-            eprintln!("stored analysis valuation failed after fetch: {e}");
-            ApiError::Internal("stored analysis failed valuation".to_string())
-        })
-    })
-    .await?;
-    Ok(Json(ws))
-}
-
-async fn get_ticker(
-    State(state): State<AppState>,
-    Path(ticker): Path<String>,
-) -> Result<Json<TickerWorkspace>, ApiError> {
-    let sym = normalize_ticker(&ticker)?;
-    let store = Arc::clone(&state.store);
-    let ws = run_blocking(move || {
-        let snapshot = store
-            .get_snapshot(&sym)?
-            .ok_or_else(|| ApiError::NotFound(format!("ticker `{sym}` has not been fetched yet")))?;
-        let analysis = store
-            .get_analysis(&sym)?
-            .unwrap_or_else(|| TickerAnalysis::default_from_snapshot(&snapshot, DEFAULT_HORIZON));
-        validate_workspace(snapshot, analysis, false).map_err(|e| {
-            eprintln!("corrupt stored analysis for {sym}: {e}");
-            ApiError::Internal("stored analysis failed valuation".to_string())
-        })
-    })
-    .await?;
-    Ok(Json(ws))
-}
-
-async fn update_analysis(
-    State(state): State<AppState>,
-    Path(ticker): Path<String>,
-    Json(input): Json<AnalysisInput>,
-) -> Result<Json<TickerWorkspace>, ApiError> {
-    if input.source.trim().is_empty() {
-        return Err(ApiError::BadRequest("source must be non-empty".into()));
-    }
-    let sym = normalize_ticker(&ticker)?;
-    let store = Arc::clone(&state.store);
-    let ws = run_blocking(move || {
-        let snapshot = store
-            .get_snapshot(&sym)?
-            .ok_or_else(|| ApiError::NotFound(format!("ticker `{sym}` has not been fetched yet")))?;
-        let analysis = TickerAnalysis::from_input(snapshot.ticker.clone(), input);
-        let workspace = validate_workspace(snapshot, analysis, true)?;
-        store.save_analysis(&workspace.analysis)?;
-        Ok(workspace)
-    })
-    .await?;
-    Ok(Json(ws))
-}
-
-async fn delete_ticker(
-    State(state): State<AppState>,
-    Path(ticker): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    let sym = normalize_ticker(&ticker)?;
-    let store = Arc::clone(&state.store);
-    let key = sym.clone();
-    let deleted = run_blocking(move || Ok(store.delete_ticker(&key)?)).await?;
-    if deleted {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::NotFound(format!("ticker `{sym}` not found")))
-    }
+    Ok(Json(TickerWorkspace::from_snapshot(snapshot)?))
 }
 
 async fn evaluate_dcf(Json(req): Json<EvaluateRequest>) -> Result<Json<EvaluateResponse>, ApiError> {
@@ -339,15 +242,17 @@ async fn optimize_portfolio(
     Ok(Json(optimize_portfolio_fn(&req)?))
 }
 
+fn round_to(value: f64, decimals: i32) -> f64 {
+    let factor = 10_f64.powi(decimals);
+    (value * factor).round() / factor
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dcf::Assumptions;
-    use crate::store::DriverNotes;
 
-    #[tokio::test]
-    async fn workspace_and_update_round_trip() {
-        let store = Store::open_in_memory().unwrap();
+    #[test]
+    fn default_workspace_applies_expected_defaults() {
         let snap = CompanySnapshot {
             ticker: "AAPL".into(),
             company_name: "Apple Inc.".into(),
@@ -376,47 +281,14 @@ mod tests {
             annual_history: vec![],
             quarterly_history: vec![],
         };
-        store.save_snapshot(&snap).unwrap();
 
-        let state = AppState::new(store, Some("FairValueTest test@example.com".into()));
-        let ws = get_ticker(State(state.clone()), Path("aapl".into())).await.unwrap().0;
+        let ws = TickerWorkspace::from_snapshot(snap).unwrap();
+        let yr0 = ws.analysis.input.assumptions.years[0];
         assert_eq!(ws.analysis.input.assumptions.horizon(), 5);
-        assert!(state.store.get_analysis("AAPL").unwrap().is_none());
-
-        let bad_prefill = update_analysis(
-            State(state.clone()),
-            Path("AAPL".into()),
-            Json(AnalysisInput {
-                source: "human".into(),
-                assumptions: Assumptions::uniform(5, 0.08, 0.26, 0.25, 22.0),
-                prefilled_assumptions: Some(Assumptions::uniform(0, 0.08, 0.26, 0.25, 22.0)),
-                sales_growth_notes: DriverNotes::default(),
-                npm_notes: DriverNotes::default(),
-                exit_multiple_notes: DriverNotes::default(),
-            }),
-        )
-        .await;
-        assert!(matches!(bad_prefill, Err(ApiError::BadRequest(_))));
-
-        let updated = update_analysis(
-            State(state.clone()),
-            Path("AAPL".into()),
-            Json(AnalysisInput {
-                source: "gemini-antigravity".into(),
-                assumptions: Assumptions::uniform(5, 0.08, 0.26, 0.247, 22.0),
-                prefilled_assumptions: None,
-                sales_growth_notes: DriverNotes::default(),
-                npm_notes: DriverNotes::default(),
-                exit_multiple_notes: DriverNotes::default(),
-            }),
-        )
-        .await
-        .unwrap()
-        .0;
-        assert!((updated.valuation.fair_value_per_share - 162.18).abs() < 0.05);
-        assert_eq!(
-            delete_ticker(State(state), Path("AAPL".into())).await.unwrap(),
-            StatusCode::NO_CONTENT
-        );
+        assert_eq!(yr0.sales_growth, 0.0);
+        assert!((yr0.net_profit_margin - 0.240).abs() < 1e-9);
+        assert!((yr0.fcf_margin - 0.060).abs() < 1e-9);
+        assert_eq!(ws.analysis.input.assumptions.exit_multiple, 15.0);
+        assert_eq!(ws.summary().discount_rate, Some(0.10));
     }
 }

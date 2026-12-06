@@ -26,6 +26,7 @@
   let tickerInput = $state("");
   let histView = $state<"quarterly" | "annual">("quarterly");
   let heroEl = $state<HTMLElement | null>(null);
+  let importInputEl = $state<HTMLInputElement | null>(null);
   let showStickyPv = $state(false);
 
   onMount(() => {
@@ -59,6 +60,13 @@
     if (await store.fetchTicker(tickerInput)) {
       tickerInput = "";
     }
+  }
+
+  async function handleImportFile(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (file) await store.importBackup(file);
+    input.value = "";
   }
 </script>
 
@@ -127,7 +135,6 @@
             {#if !isStaticMode}
               <button
                 class="chip-del"
-                disabled={!!store.deletingTickers[item.ticker]}
                 aria-label={`Remove ${item.ticker}`}
                 title={`Remove ${item.ticker}`}
                 onclick={() => store.deleteTicker(item.ticker)}
@@ -140,33 +147,47 @@
       </nav>
     {/if}
 
-    {#if activePage === "valuation" && !isStaticMode}
-      <form class="fetch-form" onsubmit={handleFetch}>
-        <input
-          type="text"
-          bind:value={tickerInput}
-          placeholder="Ticker (AAPL, INTC...)"
-          maxlength="10"
-          disabled={store.fetching}
-          aria-label="Stock ticker to fetch"
-        />
-        <button
-          type="submit"
-          class="primary"
-          disabled={store.fetching || !tickerInput.trim()}
-        >
-          {store.fetching ? "Fetching..." : "Fetch"}
+    <div class="appbar-right">
+      {#if activePage === "valuation" && !isStaticMode}
+        <form class="fetch-form" onsubmit={handleFetch}>
+          <input
+            type="text"
+            bind:value={tickerInput}
+            placeholder="Ticker (AAPL, INTC...)"
+            maxlength="10"
+            disabled={store.fetching}
+            aria-label="Stock ticker to fetch"
+          />
+          <button
+            type="submit"
+            class="primary"
+            disabled={store.fetching || !tickerInput.trim()}
+          >
+            {store.fetching ? "Fetching..." : "Fetch"}
+          </button>
+        </form>
+      {/if}
+      <div class="backup-btns">
+        <button class="btn-sm" onclick={store.exportBackup} title="Export saved valuations as JSON">
+          Export
         </button>
-      </form>
-    {/if}
+        <button class="btn-sm" onclick={() => importInputEl?.click()} title="Import valuations JSON">
+          Import
+        </button>
+        <input
+          bind:this={importInputEl}
+          type="file"
+          accept="application/json"
+          class="sr-only"
+          onchange={handleImportFile}
+        />
+      </div>
+    </div>
   </header>
 
   {#if store.errorMsg}
     <div class="banner error">
       <span>{store.errorMsg}</span>
-      {#if store.saveState === "error"}
-        <button class="btn-sm" onclick={store.retrySave}>Retry Save</button>
-      {/if}
     </div>
   {/if}
 

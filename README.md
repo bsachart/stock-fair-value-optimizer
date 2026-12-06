@@ -10,7 +10,7 @@ Estimate the **Present Equity Value** of US stocks against their **Market Cap** 
 - Watchlist snapshots (`RDDT`, `AAPL`, `INTC`, `MSFT`, `NVDA`, `GOOGL`, `META`, `AMZN`) refresh automatically via GitHub Actions from SEC EDGAR and Yahoo Finance.
 - Your assumption edits and qualitative notes auto-save in browser `localStorage`.
 
-Run locally with `fairvalue serve` to fetch **any** US ticker on demand and persist to SQLite.
+Run locally with `fairvalue serve` to fetch **any** US ticker on demand—both local and GitHub Pages persist your snapshots, assumptions, notes, and portfolio settings in browser `localStorage` (with one-click **Export / Import JSON** backup).
 
 ---
 
@@ -61,27 +61,27 @@ Current Market Cap, Total Debt, Cash & Short-Term Investments, and Enterprise Va
 
 ## Architecture
 
-Single Rust crate (`backend/`) compiled either as a native binary (CLI + Axum HTTP server + SQLite) or as WebAssembly (`dcf.rs` only) for GitHub Pages, paired with a Svelte 5 + TypeScript SPA (`frontend/`).
+Single Rust crate (`backend/`) compiled either as a stateless native binary (CLI + Axum SEC/Yahoo proxy + static SPA server) or as WebAssembly (`dcf.rs` + `portfolio.rs`) for GitHub Pages, paired with a Svelte 5 + TypeScript SPA (`frontend/`) persisted in browser `localStorage`.
 
 ```text
 .
 ├── .github/workflows/
-│   └── deploy-pages.yml     # Fetches watchlist, compiles dcf.rs -> WASM, deploys GitHub Pages
-├── backend/                 # Rust crate (`fairvalue`)
+│   └── deploy-pages.yml     # Fetches watchlist, compiles Rust -> WASM, deploys GitHub Pages
+├── backend/                 # Rust crate (`fairvalue`, zero database)
 │   └── src/
-│       ├── main.rs          # CLI (`dcf`, `fetch`, `import-analysis`, `export-static`, `serve`)
+│       ├── main.rs          # CLI (`dcf`, `fetch`, `export-static`, `serve`)
 │       ├── edgar.rs         # SEC EDGAR XBRL JSON (5Y 10-Q/10-K + cash/debt) & Yahoo Finance quote
-│       ├── dcf.rs           # Pure deterministic DCF & sensitivity grid (shared by native + WASM)
-│       ├── wasm.rs          # WebAssembly entry point (`--no-default-features --features wasm`)
-│       ├── store.rs         # SQLite persistence for snapshots and analyses
-│       └── server.rs        # Axum JSON API + static Svelte asset serving
+│       ├── dcf.rs           # Pure deterministic DCF & sensitivity grid (native + WASM)
+│       ├── portfolio.rs     # Two-stage Tangency + Target Vol + CML/Kelly optimizer (native + WASM)
+│       ├── wasm.rs          # WebAssembly entry points (`--no-default-features --features wasm`)
+│       └── server.rs        # Stateless Axum API proxy + static Svelte asset serving
 └── frontend/                # Svelte 5 + Vite + TypeScript SPA
     └── src/
-        ├── App.svelte       # Single-page Financial Model, Hero, Notes, Historical SEC tables
+        ├── App.svelte       # Single-page Valuation & Portfolio (WIP) switcher + Export/Import JSON
         └── lib/
-            ├── api.ts       # Dual-mode client: local `/api/*` or static GitHub Pages + WASM
+            ├── api.ts       # Unified localStorage persistence + local HTTP / WASM compute transport
             ├── types/       # Auto-generated from Rust `serde` structs via `ts-rs`
-            └── components/  # ProjectionChart, SensitivityTable, CapitalStructureCard, DriverCard
+            └── components/  # FinancialModel, ProjectionChart, SensitivityTable, CapitalStructureCard, PortfolioPage, FrontierChart
 ```
 
 ---
@@ -108,19 +108,16 @@ npm run build
 ### 3. Run the Web UI or CLI
 
 ```bash
-# Start the local web UI + JSON API on http://127.0.0.1:3000
+# Start the stateless local web UI + API proxy on http://127.0.0.1:3000
 cargo run --manifest-path backend/Cargo.toml -- serve --port 3000
 
-# Fetch live SEC EDGAR 10-Q/10-K financials + Yahoo Finance quote into SQLite
+# Fetch live SEC EDGAR 10-Q/10-K financials + Yahoo Finance quote to stdout
 cargo run --manifest-path backend/Cargo.toml -- fetch RDDT
 
 # Run a standalone DCF calculation from the terminal
 cargo run --manifest-path backend/Cargo.toml -- dcf \
   --ticker AAPL --sales 391000 --shares 15400 --price 225 \
   --years 5 --sales-growth 0.08 --npm 0.26 --fcf-margin 0.20 --exit-multiple 15
-
-# Import prefilled assumptions and qualitative notes JSON
-cargo run --manifest-path backend/Cargo.toml -- import-analysis RDDT --file analysis.json
 
 # Export static JSON snapshots (used by GitHub Pages workflow)
 cargo run --manifest-path backend/Cargo.toml -- export-static \
