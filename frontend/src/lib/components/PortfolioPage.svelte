@@ -435,7 +435,16 @@
   {/if}
 
   {#if result}
-    <FrontierChart assets={selectedAssets} {result} riskFreeRate={riskFreePct / 100} />
+    <FrontierChart
+      assets={selectedAssets}
+      {result}
+      riskFreeRate={riskFreePct / 100}
+      onSelectTargetVol={(v) => {
+        targetVolPct = v;
+        void runOptimize();
+      }}
+      {onOpenTicker}
+    />
   {/if}
 </main>
 
