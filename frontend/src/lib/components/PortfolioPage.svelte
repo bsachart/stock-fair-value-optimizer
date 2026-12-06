@@ -111,8 +111,6 @@
     selectedAssets.map((a) => selectedAssets.map((b) => corrOf(a.ticker, b.ticker)))
   );
 
-  const equalWeight = $derived(selectedAssets.length > 0 ? 1 / selectedAssets.length : 0);
-
   const inputKey = $derived(
     JSON.stringify([selectedAssets, corrMatrix, riskFreePct, borrowingSpreadPct, targetVolPct, maxWeightPct])
   );
@@ -182,12 +180,6 @@
     }
   }
 
-  function resetToEqual() {
-    result = null;
-    optimizedKey = null;
-    errorMsg = null;
-  }
-
   function setVol(ticker: string, raw: string) {
     const n = Number(raw);
     if (Number.isFinite(n) && n > 0 && n <= 300) vols = { ...vols, [ticker]: n };
@@ -223,18 +215,13 @@
           Stage 1: Max Sharpe (long-only) &middot; Stage 2: Cash mix to target volatility
         </span>
       </div>
-      <div class="solver-actions">
-        {#if result}
-          <button class="btn-sm" onclick={resetToEqual}>Reset to 1/N</button>
-        {/if}
-        <button
-          class="primary"
-          disabled={optimizing || selectedAssets.length === 0}
-          onclick={runOptimize}
-        >
-          {optimizing ? 'Optimizing...' : isStale ? 'Re-Optimize' : 'Optimize Portfolio'}
-        </button>
-      </div>
+      <button
+        class="primary"
+        disabled={optimizing || selectedAssets.length === 0}
+        onclick={runOptimize}
+      >
+        {optimizing ? 'Optimizing...' : isStale ? 'Re-Optimize' : 'Optimize Portfolio'}
+      </button>
     </div>
 
     <div class="param-grid">
@@ -286,9 +273,11 @@
         <h3>Portfolio Assets ({selectedAssets.length} selected)</h3>
         <span class="sub">
           {#if result}
-            Showing Stage 1 Tangency &amp; Stage 2 Target weights{#if isStale} &middot; inputs changed, click Re-Optimize{/if}
+            Stage 1 Tangency &amp; Stage 2 Target weights{#if isStale} &middot; inputs changed, click Re-Optimize{/if}
+          {:else if optimizing}
+            Optimizing portfolio...
           {:else}
-            Default equal-weight (1/N = {formatPct(equalWeight, 1)} each) &middot; click Optimize Portfolio to solve
+            Select at least one stock with positive Present Equity Value
           {/if}
         </span>
       </div>
@@ -304,10 +293,8 @@
             <th>Market Cap</th>
             <th>&mu; (CAGR)</th>
             <th>Vol (&sigma; %)</th>
-            <th>{result ? 'Tangency' : '1/N Weight'}</th>
-            {#if result}
-              <th>Target</th>
-            {/if}
+            <th>Tangency</th>
+            <th>Target</th>
           </tr>
         </thead>
         <tbody>
@@ -350,16 +337,8 @@
                   onchange={(e) => setVol(row.summary.ticker, (e.currentTarget as HTMLInputElement).value)}
                 />
               </td>
-              <td>
-                {#if result}
-                  {row.included ? formatPct(alloc?.tangency ?? 0, 1) : '—'}
-                {:else}
-                  <strong>{row.included ? formatPct(equalWeight, 1) : '0.0%'}</strong>
-                {/if}
-              </td>
-              {#if result}
-                <td><strong>{row.included ? formatPct(alloc?.target ?? 0, 1) : '—'}</strong></td>
-              {/if}
+              <td>{result && row.included ? formatPct(alloc?.tangency ?? 0, 1) : '—'}</td>
+              <td><strong>{result && row.included ? formatPct(alloc?.target ?? 0, 1) : '—'}</strong></td>
             </tr>
           {/each}
           {#if result}
@@ -487,7 +466,6 @@
     background: rgba(250, 204, 21, 0.18);
     color: #fde047;
   }
-  .solver-actions { display: flex; align-items: center; gap: 0.55rem; }
   .param-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.1rem; }
   .cash-row td { background: rgba(52, 211, 153, 0.04); }
   .ticker-link { border: 0; background: transparent; padding: 0; color: var(--accent); font-weight: 600; font-size: inherit; }
