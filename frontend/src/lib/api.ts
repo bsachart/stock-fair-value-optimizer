@@ -1,5 +1,4 @@
 import type { AnalysisInput } from './types/AnalysisInput';
-import type { Assumptions } from './types/Assumptions';
 import type { CompanyBaseline } from './types/CompanyBaseline';
 import type { CompanySnapshot } from './types/CompanySnapshot';
 import type { EvaluateRequest } from './types/EvaluateRequest';
@@ -9,13 +8,15 @@ import type { PortfolioOptimizeResponse } from './types/PortfolioOptimizeRespons
 import type { TickerAnalysis } from './types/TickerAnalysis';
 import type { TickerSummary } from './types/TickerSummary';
 import type { TickerWorkspace } from './types/TickerWorkspace';
+import type { Valuation } from './types/Valuation';
 
 export const isStaticMode = import.meta.env.VITE_STATIC_MODE === 'true';
 
 const BASE = import.meta.env.BASE_URL || '/';
-const SNAPSHOTS_KEY = 'fairvalue:v2:snapshots';
+const SUMMARIES_KEY = 'fairvalue:v3:summaries';
 const ANALYSES_KEY = 'fairvalue:v2:analyses';
 const PORTFOLIO_KEY = 'fairvalue:v1:portfolio-settings';
+const LEGACY_SNAPSHOTS_KEY = 'fairvalue:v2:snapshots';
 
 interface WasmModule {
   default: (input?: { module_or_path: string } | RequestInfo | URL) => Promise<unknown>;
@@ -26,13 +27,19 @@ interface WasmModule {
 export interface BackupPayload {
   version: number;
   exported_at: string;
-  snapshots: Record<string, CompanySnapshot>;
+  summaries: Record<string, TickerSummary>;
   analyses: Record<string, TickerAnalysis>;
   portfolio?: unknown;
 }
 
 let wasmPromise: Promise<WasmModule> | null = null;
-const staticCache = new Map<string, TickerWorkspace>();
+
+// Clean up any legacy EDGAR snapshots previously stored in localStorage.
+try {
+  window.localStorage.removeItem(LEGACY_SNAPSHOTS_KEY);
+} catch {
+  // Ignore private-browsing storage errors.
+}
 
 export function baselineOf(snapshot: CompanySnapshot): CompanyBaseline {
   return {
@@ -135,31 +142,6 @@ async function optimizePortfolio(
   });
 }
 
-function defaultAnalysisFor(snapshot: CompanySnapshot): TickerAnalysis {
-  const latestQ = snapshot.quarterly_history.at(-1)?.net_profit_margin ?? snapshot.latest_npm;
-  const npm = Math.round(Math.max(-0.5, Math.min(0.7, latestQ)) * 1000) / 1000;
-  const fcfMargin = Math.round((npm / 4) * 1000) / 1000;
-  const assumptions: Assumptions = {
-    years: Array.from({ length: 5 }, () => ({
-      sales_growth: 0,
-      net_profit_margin: npm,
-      fcf_margin: fcfMargin,
-    })),
-    exit_multiple: 15,
-    discount_rate: 0.1,
-  };
-  return {
-    ticker: snapshot.ticker,
-    updated_at: new Date().toISOString(),
-    source: 'default',
-    assumptions,
-    prefilled_assumptions: structuredClone(assumptions),
-    sales_growth_notes: { tailwinds: [], headwinds: [], rationale: '' },
-    npm_notes: { tailwinds: [], headwinds: [], rationale: '' },
-    exit_multiple_notes: { tailwinds: [], headwinds: [], rationale: '' },
-  };
-}
-
 function summaryFrom(ws: TickerWorkspace): TickerSummary {
   return {
     ticker: ws.snapshot.ticker,
@@ -176,29 +158,31 @@ function summaryFrom(ws: TickerWorkspace): TickerSummary {
   };
 }
 
-async function loadStaticWorkspace(ticker: string, signal?: AbortSignal): Promise<TickerWorkspace> {
-  const sym = ticker.trim().toUpperCase().replace(/\./g, '-');
-  const cached = staticCache.get(sym);
-  if (cached) return structuredClone(cached);
-  const ws = await request<TickerWorkspace>(`${BASE}data/tickers/${encodeURIComponent(sym)}.json`, {
-    signal,
-  });
-  staticCache.set(sym, ws);
-  return structuredClone(ws);
+function saveSummaryLocal(summary: TickerSummary): void {
+  const summaries = readJsonMap<TickerSummary>(SUMMARIES_KEY);
+  summaries[summary.ticker] = summary;
+  writeJsonMap(SUMMARIES_KEY, summaries);
 }
 
-async function hydrateWithLocalAnalysis(
-  snapshot: CompanySnapshot,
-  fallbackAnalysis?: TickerAnalysis,
+/** Merge saved user assumptions/notes onto a freshly fetched (ephemeral) EDGAR workspace. */
+async function applyLocalAnalysis(
+  fetched: TickerWorkspace,
   signal?: AbortSignal
 ): Promise<TickerWorkspace> {
   const analyses = readJsonMap<TickerAnalysis>(ANALYSES_KEY);
-  const analysis = analyses[snapshot.ticker] ?? fallbackAnalysis ?? defaultAnalysisFor(snapshot);
-  const { valuation, sensitivity } = await evaluateDcf(
-    { baseline: baselineOf(snapshot), assumptions: analysis.assumptions },
-    signal
-  );
-  return { snapshot, analysis, valuation, sensitivity };
+  const saved = analyses[fetched.snapshot.ticker];
+  const ws: TickerWorkspace = saved
+    ? {
+        snapshot: fetched.snapshot,
+        analysis: saved,
+        ...(await evaluateDcf(
+          { baseline: baselineOf(fetched.snapshot), assumptions: saved.assumptions },
+          signal
+        )),
+      }
+    : fetched;
+  saveSummaryLocal(summaryFrom(ws));
+  return ws;
 }
 
 export const api = {
@@ -218,96 +202,67 @@ export const api = {
     return analysis;
   },
 
+  saveValuationSummaryLocal(
+    snapshot: CompanySnapshot,
+    val: Valuation,
+    updatedAt: string,
+    source: string
+  ): void {
+    saveSummaryLocal({
+      ticker: snapshot.ticker,
+      company_name: snapshot.company_name,
+      current_price: snapshot.current_price,
+      market_cap_m: snapshot.market_cap_m,
+      fair_equity_value: val.fair_equity_value,
+      fair_value_per_share: val.fair_value_per_share,
+      upside_pct: val.upside_pct,
+      horizon: val.horizon,
+      discount_rate: val.discount_rate,
+      source,
+      updated_at: updatedAt,
+    });
+  },
+
   deleteTickerLocal(ticker: string): void {
     const sym = ticker.trim().toUpperCase().replace(/\./g, '-');
-    const snapshots = readJsonMap<CompanySnapshot>(SNAPSHOTS_KEY);
+    const summaries = readJsonMap<TickerSummary>(SUMMARIES_KEY);
     const analyses = readJsonMap<TickerAnalysis>(ANALYSES_KEY);
-    delete snapshots[sym];
+    delete summaries[sym];
     delete analyses[sym];
-    writeJsonMap(SNAPSHOTS_KEY, snapshots);
+    writeJsonMap(SUMMARIES_KEY, summaries);
     writeJsonMap(ANALYSES_KEY, analyses);
   },
 
   async listTickers(signal?: AbortSignal): Promise<TickerSummary[]> {
-    const localSnaps = readJsonMap<CompanySnapshot>(SNAPSHOTS_KEY);
-    const analyses = readJsonMap<TickerAnalysis>(ANALYSES_KEY);
+    const localSummaries = readJsonMap<TickerSummary>(SUMMARIES_KEY);
 
     if (isStaticMode) {
       const index = await request<TickerSummary[]>(`${BASE}data/index.json`, { signal });
-      const seen = new Set(index.map((i) => i.ticker));
-      const staticSummaries = await Promise.all(
-        index.map(async (item) => {
-          const saved = analyses[item.ticker];
-          if (!saved) return item;
-          try {
-            const base = await loadStaticWorkspace(item.ticker, signal);
-            const ws = await hydrateWithLocalAnalysis(base.snapshot, base.analysis, signal);
-            return summaryFrom(ws);
-          } catch (err) {
-            if (err instanceof DOMException && err.name === 'AbortError') throw err;
-            return item;
-          }
-        })
-      );
-      const extraLocal = await Promise.all(
-        Object.values(localSnaps)
-          .filter((s) => !seen.has(s.ticker))
-          .map(async (s) => summaryFrom(await hydrateWithLocalAnalysis(s, undefined, signal)))
-      );
-      return [...extraLocal, ...staticSummaries];
+      return index.map((item) => localSummaries[item.ticker] ?? item);
     }
 
-    const snaps = Object.values(localSnaps);
-    const summaries = await Promise.all(
-      snaps.map(async (snap) => {
-        try {
-          return summaryFrom(await hydrateWithLocalAnalysis(snap, undefined, signal));
-        } catch (err) {
-          if (err instanceof DOMException && err.name === 'AbortError') throw err;
-          return {
-            ticker: snap.ticker,
-            company_name: snap.company_name,
-            current_price: snap.current_price,
-            market_cap_m: snap.market_cap_m,
-            fair_equity_value: null,
-            fair_value_per_share: null,
-            upside_pct: null,
-            horizon: null,
-            discount_rate: null,
-            source: 'snapshot',
-            updated_at: snap.fetched_at,
-          };
-        }
-      })
-    );
-    return summaries.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    return Object.values(localSummaries).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   },
 
+  /** Fetch ephemeral EDGAR snapshot on demand (discarded when switching tickers). */
   async getTicker(ticker: string, signal?: AbortSignal): Promise<TickerWorkspace> {
     const sym = ticker.trim().toUpperCase().replace(/\./g, '-');
-    const localSnaps = readJsonMap<CompanySnapshot>(SNAPSHOTS_KEY);
-    if (localSnaps[sym]) {
-      return hydrateWithLocalAnalysis(localSnaps[sym], undefined, signal);
-    }
-    if (isStaticMode) {
-      const base = await loadStaticWorkspace(sym, signal);
-      return hydrateWithLocalAnalysis(base.snapshot, base.analysis, signal);
-    }
-    throw new Error(`Ticker ${sym} is not saved yet. Fetch it above first.`);
+    const fetched = isStaticMode
+      ? await request<TickerWorkspace>(`${BASE}data/tickers/${encodeURIComponent(sym)}.json`, {
+          signal,
+        })
+      : await request<TickerWorkspace>(`/api/fetch/${encodeURIComponent(sym)}`, {
+          method: 'POST',
+          signal,
+        });
+    return applyLocalAnalysis(fetched, signal);
   },
 
   async fetchTicker(ticker: string, signal?: AbortSignal): Promise<TickerWorkspace> {
     if (isStaticMode) {
       throw new Error('Live ticker fetching requires running the local Rust server.');
     }
-    const fetched = await request<TickerWorkspace>(`/api/fetch/${encodeURIComponent(ticker)}`, {
-      method: 'POST',
-      signal,
-    });
-    const snapshots = readJsonMap<CompanySnapshot>(SNAPSHOTS_KEY);
-    snapshots[fetched.snapshot.ticker] = fetched.snapshot;
-    writeJsonMap(SNAPSHOTS_KEY, snapshots);
-    return hydrateWithLocalAnalysis(fetched.snapshot, fetched.analysis, signal);
+    return this.getTicker(ticker, signal);
   },
 
   exportBackupJson(): string {
@@ -319,9 +274,9 @@ export const api = {
       // Ignore invalid portfolio JSON.
     }
     const payload: BackupPayload = {
-      version: 2,
+      version: 3,
       exported_at: new Date().toISOString(),
-      snapshots: readJsonMap<CompanySnapshot>(SNAPSHOTS_KEY),
+      summaries: readJsonMap<TickerSummary>(SUMMARIES_KEY),
       analyses: readJsonMap<TickerAnalysis>(ANALYSES_KEY),
       ...(portfolio !== undefined ? { portfolio } : {}),
     };
@@ -334,15 +289,15 @@ export const api = {
       throw new Error('Invalid backup JSON file.');
     }
     let count = 0;
-    if (parsed.snapshots && typeof parsed.snapshots === 'object') {
-      const cur = readJsonMap<CompanySnapshot>(SNAPSHOTS_KEY);
-      for (const [k, v] of Object.entries(parsed.snapshots)) {
+    if (parsed.summaries && typeof parsed.summaries === 'object') {
+      const cur = readJsonMap<TickerSummary>(SUMMARIES_KEY);
+      for (const [k, v] of Object.entries(parsed.summaries)) {
         if (v && typeof v === 'object' && 'ticker' in v) {
           cur[k.toUpperCase()] = v;
           count++;
         }
       }
-      writeJsonMap(SNAPSHOTS_KEY, cur);
+      writeJsonMap(SUMMARIES_KEY, cur);
     }
     if (parsed.analyses && typeof parsed.analyses === 'object') {
       const cur = readJsonMap<TickerAnalysis>(ANALYSES_KEY);

@@ -238,6 +238,7 @@ export function createWorkspaceStore() {
         if (seq === evalSeq && workspace?.snapshot.ticker === activeTicker) {
           valuation = res.valuation;
           sensitivity = res.sensitivity;
+          api.saveValuationSummaryLocal(workspace.snapshot, res.valuation, saved.updated_at, saved.source);
           syncChip(activeTicker, res.valuation, saved.updated_at, saved.source);
           errorMsg = null;
         }

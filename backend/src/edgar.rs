@@ -1,7 +1,8 @@
 //! SEC EDGAR quarterly/annual fundamentals and Yahoo Finance market quote fetcher.
 //! All monetary values and share counts are normalized to millions (`$M`, `M shares`).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use chrono::{Datelike, NaiveDate, Utc};
@@ -9,6 +10,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
+use tokio::sync::OnceCell;
 use ts_rs::TS;
 
 use crate::dcf::CompanyBaseline;
@@ -203,25 +205,30 @@ pub fn normalize_ticker(raw: &str) -> Result<String, EdgarError> {
     }
 }
 
+static YAHOO_CLIENT: OnceLock<Client> = OnceLock::new();
+static SEC_CLIENT: OnceLock<Client> = OnceLock::new();
+static CIK_MAP: OnceCell<HashMap<String, (u64, String)>> = OnceCell::const_new();
+
 pub async fn fetch_snapshot(ticker: &str, user_agent: &str) -> Result<CompanySnapshot, EdgarError> {
     let ticker = normalize_ticker(ticker)?;
-    if user_agent.trim().is_empty() {
+    let ua = user_agent.trim();
+    if ua.is_empty() {
         return Err(EdgarError::MissingUserAgent);
     }
 
-    let sec = build_client(user_agent.trim())?;
-    let yahoo = build_client("Mozilla/5.0 (X11; Linux x86_64) fairvalue/0.1")?;
+    let sec = sec_client(ua)?;
+    let yahoo = yahoo_client()?;
 
-    let (cik_num, sec_title) = lookup_cik(&sec, &ticker).await?;
+    let (cik_num, sec_title) = lookup_cik(sec, &ticker).await?;
     let cik_padded = format!("{cik_num:010}");
 
     let facts_url = format!("https://data.sec.gov/api/xbrl/companyfacts/CIK{cik_padded}.json");
     let sub_url = format!("https://data.sec.gov/submissions/CIK{cik_padded}.json");
 
     let (facts, sub_res, quote) = tokio::join!(
-        get_json(&sec, &facts_url),
-        get_json(&sec, &sub_url),
-        fetch_yahoo_quote(&yahoo, &ticker),
+        get_json(sec, &facts_url),
+        get_json(sec, &sub_url),
+        fetch_yahoo_quote(yahoo, &ticker),
     );
 
     let (latest_filing, latest_10k) = match sub_res.ok() {
@@ -241,6 +248,22 @@ pub async fn fetch_snapshot(ticker: &str, user_agent: &str) -> Result<CompanySna
         latest_10k.as_ref(),
         Utc::now().to_rfc3339(),
     )
+}
+
+fn sec_client(ua: &str) -> Result<&'static Client, EdgarError> {
+    if let Some(c) = SEC_CLIENT.get() {
+        return Ok(c);
+    }
+    let client = build_client(ua)?;
+    Ok(SEC_CLIENT.get_or_init(|| client))
+}
+
+fn yahoo_client() -> Result<&'static Client, EdgarError> {
+    if let Some(c) = YAHOO_CLIENT.get() {
+        return Ok(c);
+    }
+    let client = build_client("Mozilla/5.0 (X11; Linux x86_64) fairvalue/0.1")?;
+    Ok(YAHOO_CLIENT.get_or_init(|| client))
 }
 
 fn build_client(ua: &str) -> Result<Client, EdgarError> {
@@ -270,34 +293,35 @@ async fn get_json(client: &Client, url: &str) -> Result<Value, EdgarError> {
 }
 
 async fn lookup_cik(client: &Client, ticker: &str) -> Result<(u64, String), EdgarError> {
-    let body = get_json(client, SEC_TICKERS_URL).await?;
-    let entries = body.as_object().ok_or_else(|| EdgarError::Parse {
-        source_name: "sec_tickers",
-        detail: "expected JSON object".into(),
-    })?;
+    let map = CIK_MAP
+        .get_or_try_init(|| async {
+            let body = get_json(client, SEC_TICKERS_URL).await?;
+            let entries = body.as_object().ok_or_else(|| EdgarError::Parse {
+                source_name: "sec_tickers",
+                detail: "expected JSON object".into(),
+            })?;
+            let mut out = HashMap::with_capacity(entries.len());
+            for entry in entries.values() {
+                let (Some(sym), Some(cik)) = (
+                    entry.get("ticker").and_then(Value::as_str),
+                    entry.get("cik_str").and_then(Value::as_u64),
+                ) else {
+                    continue;
+                };
+                let title = entry
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or(sym)
+                    .to_string();
+                out.insert(sym.to_uppercase(), (cik, title));
+            }
+            Ok::<_, EdgarError>(out)
+        })
+        .await?;
 
-    for entry in entries.values() {
-        if entry
-            .get("ticker")
-            .and_then(Value::as_str)
-            .is_some_and(|t| t.eq_ignore_ascii_case(ticker))
-        {
-            let cik = entry
-                .get("cik_str")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| EdgarError::Parse {
-                    source_name: "sec_tickers",
-                    detail: format!("missing cik_str for {ticker}"),
-                })?;
-            let title = entry
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or(ticker)
-                .to_string();
-            return Ok((cik, title));
-        }
-    }
-    Err(EdgarError::TickerNotFound(ticker.into()))
+    map.get(ticker)
+        .cloned()
+        .ok_or_else(|| EdgarError::TickerNotFound(ticker.into()))
 }
 
 async fn fetch_yahoo_quote(client: &Client, ticker: &str) -> Result<MarketQuote, EdgarError> {
